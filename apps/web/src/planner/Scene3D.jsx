@@ -11,6 +11,43 @@ import { bakeRender, canvasToDataUrl, composeShadow, postProcessRender, renderSh
 const MODEL_CACHE = new Map();
 const MODEL_CACHE_LIMIT = 30;
 
+const SCENE_PALETTES = {
+  light: {
+    background: '#bccbdc',
+    fog: '#bccbdc',
+    ground: '#98a79b',
+    floor: '#394047',
+    wall: '#b9c8da',
+    column: '#8d99a8',
+    hemiSky: '#fff4e6',
+    hemiGround: '#69788a',
+    hemiIntensity: 1.0,
+    sun: '#fff8ef',
+    sunIntensity: 1.0,
+    environmentIntensity: 0.5,
+  },
+  dark: {
+    background: '#090d12',
+    fog: '#090d12',
+    ground: '#0b1117',
+    floor: '#242b33',
+    wall: '#1f2a36',
+    column: '#3e4c5e',
+    hemiSky: '#c9d9ef',
+    hemiGround: '#0d1218',
+    hemiIntensity: 0.74,
+    sun: '#e8f0ff',
+    sunIntensity: 0.88,
+    environmentIntensity: 0.27,
+  },
+};
+
+function currentScenePalette() {
+  return typeof document !== 'undefined' && document.documentElement.dataset.theme === 'dark'
+    ? SCENE_PALETTES.dark
+    : SCENE_PALETTES.light;
+}
+
 function disposeObject(object) {
   object.traverse((child) => {
     child.geometry?.dispose?.();
@@ -486,9 +523,10 @@ const Scene3D = forwardRef(function Scene3D({ room, items = [], selectedIds = []
     const mount = mountRef.current;
     if (!mount) return undefined;
 
+    const palette = currentScenePalette();
     const scene = new THREE.Scene();
-    scene.background = new THREE.Color('#bccbdc');
-    scene.fog = new THREE.Fog('#bccbdc', 2400, 12000);
+    scene.background = new THREE.Color(palette.background);
+    scene.fog = new THREE.Fog(palette.fog, 2400, 12000);
     const camera = new THREE.PerspectiveCamera(50, 1, 1, 20000);
     const renderer = new THREE.WebGLRenderer({ antialias: true, preserveDrawingBuffer: true });
     renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
@@ -501,7 +539,7 @@ const Scene3D = forwardRef(function Scene3D({ room, items = [], selectedIds = []
     const environment = pmrem.fromScene(roomEnvironment, 0.04);
     roomEnvironment.dispose();
     scene.environment = environment.texture;
-    scene.environmentIntensity = 0.5;
+    scene.environmentIntensity = palette.environmentIntensity;
 
     const controls = new OrbitControls(camera, renderer.domElement);
     const raycaster = new THREE.Raycaster();
@@ -649,10 +687,10 @@ const Scene3D = forwardRef(function Scene3D({ room, items = [], selectedIds = []
     transform.addEventListener('objectChange', onTransformChange);
 
     // Рассеянный «небесный» свет: преобладает над солнцем (облачная погода).
-    const ambient = new THREE.HemisphereLight(0xfff4e6, 0x69788a, 1.0);
+    const ambient = new THREE.HemisphereLight(palette.hemiSky, palette.hemiGround, palette.hemiIntensity);
     scene.add(ambient);
     hemiRef.current = ambient;
-    const directional = new THREE.DirectionalLight(0xfff8ef, 1.0);
+    const directional = new THREE.DirectionalLight(palette.sun, palette.sunIntensity);
     directional.position.set(250, 500, 180);
     directional.castShadow = true;
     directional.shadow.mapSize.set(2048, 2048);
@@ -703,6 +741,37 @@ const Scene3D = forwardRef(function Scene3D({ room, items = [], selectedIds = []
     stateRef.current = { scene, camera, renderer, controls };
     setReady(true);
 
+    // Тема сцены синхронизирована с темой приложения: фон, туман, пол,
+    // стены и внешняя плоскость меняются вместе с интерфейсом.
+    const applySceneTheme = () => {
+      const next = currentScenePalette();
+      const state = stateRef.current;
+      if (!state) return;
+      scene.background.set(next.background);
+      scene.fog.color.set(next.fog);
+      scene.environmentIntensity = next.environmentIntensity;
+      if (hemiRef.current) {
+        hemiRef.current.color.set(next.hemiSky);
+        hemiRef.current.groundColor.set(next.hemiGround);
+        hemiRef.current.intensity = next.hemiIntensity;
+      }
+      if (directionalRef.current) {
+        directionalRef.current.color.set(next.sun);
+        directionalRef.current.intensity = next.sunIntensity;
+      }
+      roomGroupRef.current?.traverse((child) => {
+        const role = child.userData?.themeRole;
+        if (role && child.material?.color) child.material.color.set(next[role]);
+      });
+      render();
+    };
+    applySceneTheme();
+    const themeObserver = new MutationObserver(applySceneTheme);
+    themeObserver.observe(document.documentElement, {
+      attributes: true,
+      attributeFilter: ['data-theme'],
+    });
+
     const resize = () => {
       const width = mount.clientWidth || 1;
       const height = mount.clientHeight || 1;
@@ -730,6 +799,7 @@ const Scene3D = forwardRef(function Scene3D({ room, items = [], selectedIds = []
     return () => {
       cancelAnimationFrame(frame);
       observer.disconnect();
+      themeObserver.disconnect();
       renderer.domElement.removeEventListener('webglcontextlost', onLost);
       renderer.domElement.removeEventListener('pointerdown', onPointerDown);
       renderer.domElement.removeEventListener('pointerup', onPointerUp);
@@ -767,12 +837,13 @@ const Scene3D = forwardRef(function Scene3D({ room, items = [], selectedIds = []
       else shape.lineTo(x, -z);
     });
     shape.closePath();
+    const palette = currentScenePalette();
     const floorGeometry = new THREE.ShapeGeometry(shape);
     floorGeometry.rotateX(-Math.PI / 2);
     const floor = new THREE.Mesh(
       floorGeometry,
       new THREE.MeshStandardMaterial({
-        color: '#394047',
+        color: palette.floor,
         roughness: 0.9,
         metalness: 0.05,
         side: THREE.DoubleSide,
@@ -782,12 +853,13 @@ const Scene3D = forwardRef(function Scene3D({ room, items = [], selectedIds = []
       }),
     );
     floor.name = 'room-floor';
+    floor.userData.themeRole = 'floor';
     floor.receiveShadow = true;
     floor.castShadow = false;
     group.add(floor);
 
     const height = Number(room.ceilingHeightCm) || 270;
-    const wallMaterial = new THREE.MeshStandardMaterial({ color: '#b9c8da', roughness: 0.9, side: THREE.DoubleSide });
+    const wallMaterial = new THREE.MeshStandardMaterial({ color: palette.wall, roughness: 0.9, side: THREE.DoubleSide });
     for (let index = 0; index < polygon.length; index += 1) {
       const [x1, z1] = polygon[index];
       const [x2, z2] = polygon[(index + 1) % polygon.length];
@@ -801,12 +873,13 @@ const Scene3D = forwardRef(function Scene3D({ room, items = [], selectedIds = []
       wall.castShadow = true;
       wall.receiveShadow = true;
       wall.userData.wall = true;
+      wall.userData.themeRole = 'wall';
       wall.userData.wallNormal = [dz / length, -dx / length];
       wall.userData.wallCenter = [(x1 + x2) / 2, (z1 + z2) / 2];
       group.add(wall);
     }
     const columnMaterial = new THREE.MeshStandardMaterial({
-      color: '#8d99a8',
+      color: palette.column,
       roughness: 0.82,
       metalness: 0.08,
     });
@@ -827,6 +900,7 @@ const Scene3D = forwardRef(function Scene3D({ room, items = [], selectedIds = []
       pillar.receiveShadow = true;
       pillar.name = `room-column-${column.id || index}`;
       pillar.userData.column = true;
+      pillar.userData.themeRole = 'column';
       group.add(pillar);
     }
     // Большая непрозрачная плоскость вместо координатной сетки: уходит к горизонту.
@@ -836,7 +910,7 @@ const Scene3D = forwardRef(function Scene3D({ room, items = [], selectedIds = []
     const ground = new THREE.Mesh(
       groundGeometry,
       new THREE.MeshStandardMaterial({
-        color: '#9eac9b',
+        color: palette.ground,
         roughness: 1,
         metalness: 0,
         side: THREE.DoubleSide,
@@ -850,6 +924,7 @@ const Scene3D = forwardRef(function Scene3D({ room, items = [], selectedIds = []
     const groundCenter = bounds.getCenter(new THREE.Vector3());
     ground.position.set(groundCenter.x, -0.6, groundCenter.z);
     ground.name = 'ground-plane';
+    ground.userData.themeRole = 'ground';
     ground.receiveShadow = true;
     group.add(ground);
     fitCamera('fit');

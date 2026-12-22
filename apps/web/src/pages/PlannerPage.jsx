@@ -11,7 +11,9 @@ import {
   formatMoney,
   itemCollidesColumns,
   itemUnitPrice,
+  pointInPolygon,
   polygonArea,
+  polygonBounds,
   polygonPerimeter,
   projectSignature,
 } from '@planner/shared';
@@ -29,6 +31,7 @@ const clampScale = (value) => Math.min(1, Math.max(0.4, Number(value) || 0.65));
 const clampSoft = (value) => Math.min(2, Math.max(0.5, Number(value) || 1));
 const clampPost = (value) => Math.min(2, Math.max(0, Number(value) || 1));
 import Icon from '../components/Icon.jsx';
+import RoomScheme from '../components/RoomScheme.jsx';
 import Plan2D from '../planner/Plan2D.jsx';
 const Scene3D = lazy(() => import('../planner/Scene3D.jsx'));
 import { usePlannerStore } from '../planner/usePlannerStore.js';
@@ -61,38 +64,116 @@ function makeColumnId() {
   return `col-${Date.now()}-${Math.random().toString(16).slice(2)}`;
 }
 
-function RoomEditor({ initial, onSave, onCancel, title }) {
+function validateRoomForm(form) {
+  const width = Number(form.widthCm);
+  const depth = Number(form.depthCm);
+  const ceiling = Number(form.ceilingHeightCm);
+  if (!(width >= 50) || !(depth >= 50)) return 'Минимальный размер помещения — 50 × 50 см.';
+  if (width > 5000 || depth > 5000) return 'Максимальный размер помещения — 5000 × 5000 см.';
+  if (!(ceiling >= 150) || ceiling > 1000) return 'Высота потолка должна быть от 150 до 1000 см.';
+  if (form.shape === 'l') {
+    const legWidth = Number(form.legWidthCm);
+    const legDepth = Number(form.legDepthCm);
+    if (!(legWidth >= 40) || !(legDepth >= 40)) {
+      return 'Ширина и глубина выступа Г-формы должны быть не меньше 40 см.';
+    }
+    if (legWidth > width - 40 || legDepth > depth - 40) {
+      return 'У Г-формы должно оставаться не менее 40 см до противоположной стены.';
+    }
+  }
+  return '';
+}
+
+function normalizeRoomFromForm(form) {
+  const shape = form.shape === 'l' ? 'l' : 'rect';
+  const widthCm = Math.max(50, Number(form.widthCm) || 420);
+  const depthCm = Math.max(50, Number(form.depthCm) || 360);
+  const legWidthCm = shape === 'l'
+    ? Math.min(Math.max(40, Number(form.legWidthCm) || 40), widthCm - 40)
+    : Number(form.legWidthCm) || Math.min(180, widthCm / 2);
+  const legDepthCm = shape === 'l'
+    ? Math.min(Math.max(40, Number(form.legDepthCm) || 40), depthCm - 40)
+    : Number(form.legDepthCm) || Math.min(160, depthCm / 2);
+  const ceilingHeightCm = Math.max(150, Number(form.ceilingHeightCm) || ROOM_DEFAULTS.ceilingHeightCm);
+  const columns = (form.columns || []).map((column, index) => ({
+    id: column.id || `col-${Date.now()}-${index}`,
+    x: Number(column.x) || 0,
+    z: Number(column.z) || 0,
+    widthCm: Math.max(5, Number(column.widthCm) || 30),
+    depthCm: Math.max(5, Number(column.depthCm) || 30),
+    ...(Number(column.heightCm) > 0 ? { heightCm: Number(column.heightCm) } : {}),
+  }));
+  const next = {
+    shape,
+    widthCm,
+    depthCm,
+    legWidthCm,
+    legDepthCm,
+    ceilingHeightCm,
+    columns,
+  };
+  return { ...next, polygon: buildRoomPolygon(next) };
+}
+
+function findColumnSpot(draft, columns = [], size = 40) {
+  const polygon = buildRoomPolygon(draft);
+  if (!polygon.length) return null;
+  const bounds = polygonBounds(polygon);
+  const half = size / 2;
+  const centerX = (bounds.minX + bounds.maxX) / 2;
+  const centerZ = (bounds.minZ + bounds.maxZ) / 2;
+  let best = null;
+  for (let x = bounds.minX + half; x <= bounds.maxX - half; x += 10) {
+    for (let z = bounds.minZ + half; z <= bounds.maxZ - half; z += 10) {
+      if (!pointInPolygon([x, z], polygon)) continue;
+      const overlaps = columns.some((column) => {
+        const otherW = Math.max(5, Number(column.widthCm) || 30);
+        const otherD = Math.max(5, Number(column.depthCm) || 30);
+        return (
+          Math.abs((Number(column.x) || 0) - x) < (otherW + size) / 2 + 5 &&
+          Math.abs((Number(column.z) || 0) - z) < (otherD + size) / 2 + 5
+        );
+      });
+      if (overlaps) continue;
+      const distance = (x - centerX) ** 2 + (z - centerZ) ** 2;
+      if (!best || distance < best.distance) best = { x, z, distance };
+    }
+  }
+  return best ? { x: Math.round(best.x), z: Math.round(best.z) } : null;
+}
+
+function RoomEditor({ initial, onSave, onCancel, title, withScheme = false }) {
   const [form, setForm] = useState(() => ({ ...emptyRoom(), ...(initial || {}) }));
   const polygon = useMemo(() => buildRoomPolygon(form), [form]);
   const area = polygonArea(polygon) / 10000;
   const perimeter = polygonPerimeter(polygon) / 100;
-  const invalid =
-    !(Number(form.widthCm) > 0) ||
-    !(Number(form.depthCm) > 0) ||
-    (form.shape === 'l' &&
-      (!(Number(form.legWidthCm) > 0) ||
-        !(Number(form.legDepthCm) > 0) ||
-        Number(form.legWidthCm) >= Number(form.widthCm) ||
-        Number(form.legDepthCm) >= Number(form.depthCm)));
+  const validationError = validateRoomForm(form);
+  const invalid = Boolean(validationError);
 
   function field(name, value) {
     setForm((current) => ({ ...current, [name]: value }));
   }
 
   function addColumn() {
-    setForm((current) => ({
-      ...current,
-      columns: [
-        ...(current.columns || []),
-        {
-          id: makeColumnId(),
-          x: Math.round((Number(current.widthCm) || 420) / 2),
-          z: Math.round((Number(current.depthCm) || 360) / 2),
-          widthCm: 30,
-          depthCm: 30,
-        },
-      ],
-    }));
+    setForm((current) => {
+      const spot = findColumnSpot(current, current.columns || [], 40) || {
+        x: Math.round((Number(current.widthCm) || 420) / 2),
+        z: Math.round((Number(current.depthCm) || 360) / 2),
+      };
+      return {
+        ...current,
+        columns: [
+          ...(current.columns || []),
+          {
+            id: makeColumnId(),
+            x: spot.x,
+            z: spot.z,
+            widthCm: 40,
+            depthCm: 40,
+          },
+        ],
+      };
+    });
   }
 
   function updateColumn(index, patch) {
@@ -114,22 +195,12 @@ function RoomEditor({ initial, onSave, onCancel, title }) {
   function submit(event) {
     event.preventDefault();
     if (invalid) return;
-    const columns = (form.columns || []).map((column, index) => ({
-      id: column.id || `col-${Date.now()}-${index}`,
-      x: Number(column.x) || 0,
-      z: Number(column.z) || 0,
-      widthCm: Math.max(1, Number(column.widthCm) || 30),
-      depthCm: Math.max(1, Number(column.depthCm) || 30),
-    }));
-    onSave({ ...form, columns, polygon });
+    onSave(normalizeRoomFromForm(form));
   }
 
-  return (
-    <form
-      className="card form room-editor"
-      onSubmit={submit}
-    >
-      <div className="hero compact room-editor-head">
+  const formCard = (
+    <form className="card form room-editor" onSubmit={submit}>
+      <div className="room-editor-head">
         <div>
           <p className="eyebrow">Помещение</p>
           <h2>{title}</h2>
@@ -178,19 +249,19 @@ function RoomEditor({ initial, onSave, onCancel, title }) {
         {form.shape === 'l' && (
           <>
             <label>
-              Ширина вертикальной части, см
+              Ширина выступа, см
               <input
                 type="number"
-                min="1"
+                min="40"
                 value={form.legWidthCm}
                 onChange={(event) => field('legWidthCm', event.target.value)}
               />
             </label>
             <label>
-              Глубина горизонтальной части, см
+              Глубина выступа, см
               <input
                 type="number"
-                min="1"
+                min="40"
                 value={form.legDepthCm}
                 onChange={(event) => field('legDepthCm', event.target.value)}
               />
@@ -202,6 +273,7 @@ function RoomEditor({ initial, onSave, onCancel, title }) {
           <input
             type="number"
             min="150"
+            max="1000"
             value={form.ceilingHeightCm}
             onChange={(event) => field('ceilingHeightCm', event.target.value)}
           />
@@ -243,7 +315,7 @@ function RoomEditor({ initial, onSave, onCancel, title }) {
               Ширина, см
               <input
                 type="number"
-                min="1"
+                min="5"
                 value={column.widthCm}
                 onChange={(event) => updateColumn(index, { widthCm: event.target.value })}
               />
@@ -252,7 +324,7 @@ function RoomEditor({ initial, onSave, onCancel, title }) {
               Глубина, см
               <input
                 type="number"
-                min="1"
+                min="5"
                 value={column.depthCm}
                 onChange={(event) => updateColumn(index, { depthCm: event.target.value })}
               />
@@ -270,13 +342,9 @@ function RoomEditor({ initial, onSave, onCancel, title }) {
         ))}
       </div>
 
-      {invalid && (
-        <div className="alert alert-error">
-          Проверьте размеры: для Г-формы выступы должны быть меньше сторон.
-        </div>
-      )}
+      {invalid && <div className="alert alert-error">{validationError}</div>}
 
-      <div className="actions">
+      <div className="actions room-editor-actions">
         <button className="button" type="submit" disabled={invalid}>
           Применить
         </button>
@@ -287,6 +355,38 @@ function RoomEditor({ initial, onSave, onCancel, title }) {
         )}
       </div>
     </form>
+  );
+
+  if (!withScheme) return formCard;
+
+  return (
+    <div className="room-setup-grid">
+      {formCard}
+      <aside className="card room-preview-card">
+        <div className="panel-head">
+          <div>
+            <p className="eyebrow">Предпросмотр</p>
+            <h2>Схема помещения</h2>
+          </div>
+          <span className="badge">2D / 3D</span>
+        </div>
+        <RoomScheme room={{ ...form, polygon }} />
+        <div className="room-preview-notes">
+          <div>
+            <span>1</span>
+            <p>Задайте размеры и колонны — схема обновится сразу.</p>
+          </div>
+          <div>
+            <span>2</span>
+            <p>Добавьте мебель из каталога и расставьте на 2D-плане.</p>
+          </div>
+          <div>
+            <span>3</span>
+            <p>Оформите заказ и получите PDF с 3D-видами.</p>
+          </div>
+        </div>
+      </aside>
+    </div>
   );
 }
 
@@ -340,6 +440,8 @@ export default function PlannerPage() {
   });
   const renderSettingsRef = useRef(null);
   const [roomEditorOpen, setRoomEditorOpen] = useState(!room);
+  const [roomDraft, setRoomDraft] = useState(null);
+  const [selectedColumnId, setSelectedColumnId] = useState(null);
   const [notice, setNotice] = useState('');
   const [error, setError] = useState('');
   const [sceneSaving, setSceneSaving] = useState(false);
@@ -355,7 +457,13 @@ export default function PlannerPage() {
   const popoverRef = useRef(null);
   const activeInspectorRef = useRef(null);
   const clipboardRef = useRef(null);
+  const catalogCollapsedInitRef = useRef(false);
 
+  const roomEditing = Boolean(roomDraft);
+  const activeRoom = useMemo(
+    () => (roomDraft ? { ...roomDraft, polygon: buildRoomPolygon(roomDraft) } : room),
+    [roomDraft, room],
+  );
   const flatSections = useMemo(() => flatten(tree), [tree]);
   const sectionTreeMeta = useMemo(() => {
     const byId = new Map(flatSections.map((section) => [section.id, section]));
@@ -364,6 +472,17 @@ export default function PlannerPage() {
       if (section.parentId) hasChildren.add(section.parentId);
     }
     return { byId, hasChildren };
+  }, [flatSections]);
+
+  // Пользовательский каталог по умолчанию свёрнут: видны только верхние разделы.
+  useEffect(() => {
+    if (!flatSections.length || catalogCollapsedInitRef.current) return;
+    catalogCollapsedInitRef.current = true;
+    const parentIds = new Set();
+    for (const section of flatSections) {
+      if (section.parentId) parentIds.add(section.parentId);
+    }
+    setCollapsedSections(parentIds);
   }, [flatSections]);
 
   function isSectionHidden(section) {
@@ -539,6 +658,21 @@ export default function PlannerPage() {
     function onKeyDown(event) {
       const tag = event.target?.tagName;
       if (['INPUT', 'TEXTAREA', 'SELECT'].includes(tag)) return;
+      if (roomEditing) {
+        if (event.key === 'Escape') {
+          event.preventDefault();
+          setRoomDraft(null);
+          setSelectedColumnId(null);
+          setError('');
+        } else if ((event.key === 'Delete' || event.key === 'Backspace') && selectedColumnId) {
+          event.preventDefault();
+          setRoomDraft((current) => (current
+            ? { ...current, columns: (current.columns || []).filter((column) => column.id !== selectedColumnId) }
+            : current));
+          setSelectedColumnId(null);
+        }
+        return;
+      }
       if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'z') {
         event.preventDefault();
         if (event.shiftKey) redo();
@@ -568,7 +702,7 @@ export default function PlannerPage() {
     }
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [duplicateSelected, pasteItems, redo, removeSelected, select, selectedIds.length, undo]);
+  }, [duplicateSelected, pasteItems, redo, removeSelected, roomEditing, select, selectedColumnId, selectedIds.length, undo]);
 
   const activeSection = useMemo(
     () => flatSections.find((section) => section.id === sectionId) || null,
@@ -652,17 +786,17 @@ export default function PlannerPage() {
 
   const collisionInfo = useMemo(() => {
     const result = new Map();
-    if (!room) return result;
-    const columns = room.columns || [];
+    if (!activeRoom) return result;
+    const columns = activeRoom.columns || [];
     for (const item of items) {
-      if (findRoomCollision(item, room.polygon)) result.set(item.id, 'OUTSIDE_ROOM');
+      if (findRoomCollision(item, activeRoom.polygon)) result.set(item.id, 'OUTSIDE_ROOM');
       else if (itemCollidesColumns(item, columns)) result.set(item.id, 'COLUMN_OVERLAP');
     }
     for (const id of findItemCollisions(items, GEOMETRY_EPSILON, columns)) {
       result.set(id, result.get(id) || 'ITEM_OVERLAP');
     }
     return result;
-  }, [items, room]);
+  }, [items, activeRoom]);
 
   const warningList = useMemo(() => {
     const list = [];
@@ -743,7 +877,78 @@ export default function PlannerPage() {
   function applyRoom(nextRoom) {
     setRoom(nextRoom);
     setRoomEditorOpen(false);
+    setRoomDraft(null);
+    setSelectedColumnId(null);
     setNotice('Помещение обновлено');
+  }
+
+  function startRoomEditing() {
+    if (!room) {
+      setRoomEditorOpen(true);
+      return;
+    }
+    select(null);
+    setSelectedColumnId(null);
+    setSectionId(null);
+    setSearch('');
+    setRoomEditorOpen(false);
+    setError('');
+    setNotice('');
+    setRoomDraft(normalizeRoomFromForm(room));
+    setViewMode((current) => (current === '3d' ? 'split' : current));
+  }
+
+  function updateRoomDraft(patch) {
+    setRoomDraft((current) => (current ? { ...current, ...patch } : current));
+  }
+
+  function updateRoomColumnDraft(id, patch) {
+    setRoomDraft((current) => (current
+      ? {
+          ...current,
+          columns: (current.columns || []).map((column) => (
+            column.id === id ? { ...column, ...patch } : column
+          )),
+        }
+      : current));
+  }
+
+  function addRoomColumnDraft() {
+    if (!roomDraft) return;
+    const id = makeColumnId();
+    const column = { id, x: 0, z: 0, widthCm: 40, depthCm: 40 };
+    setRoomDraft((current) => {
+      if (!current) return current;
+      const spot = findColumnSpot(current, current.columns || [], 40) || {
+        x: Math.round((Number(current.widthCm) || 420) / 2),
+        z: Math.round((Number(current.depthCm) || 360) / 2),
+      };
+      return { ...current, columns: [...(current.columns || []), { ...column, ...spot }] };
+    });
+    setSelectedColumnId(id);
+  }
+
+  function removeRoomColumnDraft(id) {
+    setRoomDraft((current) => (current
+      ? { ...current, columns: (current.columns || []).filter((column) => column.id !== id) }
+      : current));
+    setSelectedColumnId((current) => (current === id ? null : current));
+  }
+
+  function commitRoomEditing() {
+    if (!roomDraft || validateRoomForm(roomDraft)) return;
+    const nextRoom = normalizeRoomFromForm(roomDraft);
+    setRoom(nextRoom);
+    setRoomDraft(null);
+    setSelectedColumnId(null);
+    setError('');
+    setNotice('Помещение обновлено');
+  }
+
+  function cancelRoomEditing() {
+    setRoomDraft(null);
+    setSelectedColumnId(null);
+    setError('');
   }
 
   function updateSelected(patch) {
@@ -906,48 +1111,43 @@ export default function PlannerPage() {
   if (!room && roomEditorOpen) {
     return (
       <section className="planner planner-setup">
-        <div className="hero">
+        <div className="hero setup-hero">
           <div>
-            <p className="eyebrow">Шаг 1 из 4</p>
-            <h1>Сначала — помещение</h1>
+            <p className="eyebrow">Шаг 1 · помещение</p>
+            <h1>Помещение для расстановки</h1>
             <p className="muted">
-              Задайте форму и размеры комнаты. Всё сохраняется в браузере автоматически.
+              Задайте форму, размеры и колонны — схема обновится сразу. Проект сохраняется в браузере автоматически.
             </p>
           </div>
+          <span className="setup-hero-badge"><Icon name="box" size={16} /> 2D / 3D</span>
         </div>
-        <div className="split">
-          <RoomEditor title="Параметры комнаты" onSave={applyRoom} />
-          <div className="card preview">
-            <div className="preview-head">
-              <strong>Как это работает</strong>
-              <span className="badge">2D / 3D</span>
-            </div>
-            <ol className="steps">
-              <li>Задайте комнату и потолок.</li>
-              <li>Добавьте мебель из каталога.</li>
-              <li>Двигайте и поворачивайте на плане.</li>
-              <li>Оформите заказ и получите PDF.</li>
-            </ol>
-          </div>
-        </div>
+        <RoomEditor title="Параметры комнаты" withScheme onSave={applyRoom} />
       </section>
     );
   }
 
+  const roomArea = room ? polygonArea(room.polygon) / 10000 : 0;
+  const roomDraftError = roomEditing ? validateRoomForm(roomDraft) : '';
+
   return (
     <section className="planner">
-      <div className="hero compact">
-        <div>
-          <p className="eyebrow">Шаг 2 из 4 · планировщик</p>
+      <div className="hero compact planner-hero">
+        <div className="hero-copy">
+          <p className="eyebrow">{roomEditing ? 'Редактирование · помещение' : '3D-планировщик'}</p>
           <h1>Расстановка мебели</h1>
-          <p className="muted">
-            {room
-              ? `${room.widthCm} × ${room.depthCm} см · ${(polygonArea(room.polygon) / 10000).toFixed(2)} м²`
-              : ''}
-            {items.length ? ` · предметов: ${items.length}` : ''}
-          </p>
+          {room && (
+            <div className="project-meta-row">
+              <span className="meta-chip"><b>{room.widthCm} × {room.depthCm}</b> см</span>
+              <span className="meta-chip"><b>{roomArea.toFixed(2)}</b> м²</span>
+              <span className="meta-chip"><b>{items.length}</b> предм.</span>
+              <span className={`meta-chip ${warningList.length ? 'warn' : 'ok'}`}>
+                <Icon name={warningList.length ? 'alert' : 'check'} size={12} />
+                {warningList.length ? `${warningList.length} конфликт(ов)` : 'Без конфликтов'}
+              </span>
+            </div>
+          )}
         </div>
-        <div className="actions">
+        <div className="actions hero-actions">
           <div className="segmented compact">
             {[
               ['split', '2D + 3D'],
@@ -964,42 +1164,62 @@ export default function PlannerPage() {
               </button>
             ))}
           </div>
-          <button
-            className="button button-ghost button-small"
-            type="button"
-            onClick={() => setRoomEditorOpen(true)}
-          >
-            Комната
-          </button>
-          <button
-            className="button button-ghost button-small"
-            type="button"
-            disabled={sceneSaving || !room || !items.length}
-            onClick={() => saveSceneDraft()}
-            title="Сохранить черновик 3D-проекта на сервере"
-          >
-            <Icon name="download" size={13} /> Сохранить черновик
-          </button>
-          <button
-            className="button button-ghost button-small"
-            type="button"
-            onClick={openDraftsModal}
-            title="Сохранённые черновики"
-          >
-            Черновики
-          </button>
-          <button
-            className="button button-ghost button-small"
-            type="button"
-            disabled={shareBusy || sceneSaving || !room || !items.length}
-            onClick={handleShareScene}
-            title="Сохранить сцену и получить ссылку на 3D-просмотр"
-          >
-            <Icon name="share" size={13} /> Ссылка на 3D
-          </button>
-          <button className="button" type="button" onClick={goCheckout}>
-            Оформить · {formatMoney(totalKopecks)}
-          </button>
+          {roomEditing ? (
+            <>
+              <button
+                className="button"
+                type="button"
+                disabled={!roomDraft || Boolean(roomDraftError)}
+                onClick={commitRoomEditing}
+              >
+                <Icon name="check" size={14} /> Сохранить помещение
+              </button>
+              <button className="button button-ghost button-small" type="button" onClick={cancelRoomEditing}>
+                Отмена
+              </button>
+            </>
+          ) : (
+            <>
+              <button
+                className="button button-ghost button-small"
+                type="button"
+                onClick={startRoomEditing}
+                title="Редактировать помещение на 2D-плане"
+              >
+                <Icon name="edit" size={14} /> Комната
+              </button>
+              <span className="hero-actions-divider" aria-hidden="true" />
+              <button
+                className="button button-subtle button-small"
+                type="button"
+                disabled={sceneSaving || !room || !items.length}
+                onClick={() => saveSceneDraft()}
+                title="Сохранить черновик 3D-проекта на сервере"
+              >
+                <Icon name="download" size={13} /> Сохранить
+              </button>
+              <button
+                className="button button-subtle button-small"
+                type="button"
+                onClick={openDraftsModal}
+                title="Сохранённые черновики"
+              >
+                <Icon name="file" size={13} /> Черновики
+              </button>
+              <button
+                className="button button-subtle button-small"
+                type="button"
+                disabled={shareBusy || sceneSaving || !room || !items.length}
+                onClick={handleShareScene}
+                title="Сохранить сцену и получить ссылку на 3D-просмотр"
+              >
+                <Icon name="share" size={13} /> Ссылка 3D
+              </button>
+              <button className="button hero-checkout" type="button" onClick={goCheckout}>
+                Оформить · {formatMoney(totalKopecks)}
+              </button>
+            </>
+          )}
         </div>
       </div>
 
@@ -1029,7 +1249,9 @@ export default function PlannerPage() {
                   <div
                     key={section.id}
                     className={`tree-row catalog-tree-row ${sectionId === section.id ? 'active' : ''} ${hidden ? 'collapsed-hidden' : ''}`}
-                    style={{ paddingLeft: `${4 + section.depth * 14}px` }}
+                    style={{ paddingLeft: `${8 + section.depth * 14}px` }}
+                    data-section-id={section.id}
+                    data-parent-id={section.parentId || ''}
                   >
                     {hasChildren ? (
                       <button
@@ -1144,20 +1366,35 @@ export default function PlannerPage() {
 
         <div className="workspace">
           <div className={`view-stack mode-${viewMode}`}>
-            <div className="view-pane plan-pane">
-              <div className="view-label">2D-план</div>
+            <div className={`view-pane plan-pane${roomEditing ? ' is-editing' : ''}`}>
+              <div className="view-label">
+                <span>2D-план</span>
+                {roomEditing && (
+                  <span className="view-edit-badge">
+                    <span className="live-dot" /> Редактирование помещения
+                  </span>
+                )}
+              </div>
               <Plan2D
-                room={room}
+                room={activeRoom || room}
                 items={items}
                 selectedIds={selectedIds}
                 onSelect={select}
                 onUpdateItem={(id, patch) => updateItem(id, patch, { recordHistory: false })}
                 onCommitItems={commitItems}
                 gridStep={5}
+                roomEditing={roomEditing}
+                selectedColumnId={selectedColumnId}
+                onUpdateRoom={updateRoomDraft}
+                onSelectColumn={setSelectedColumnId}
+                onUpdateColumn={updateRoomColumnDraft}
               />
             </div>
             <div className="view-pane scene-pane">
-              <div className="view-label">3D-вид</div>
+              <div className="view-label">
+                <span>3D-вид</span>
+                {roomEditing && <span className="view-hint">обновится после сохранения</span>}
+              </div>
               {rendering && (
                 <div className="render-progress" role="status" aria-live="polite">
                   Рендер: {renderPct}%
@@ -1422,7 +1659,204 @@ export default function PlannerPage() {
           </div>
         </div>
 
-        <aside className="inspector card">
+        <aside className={`inspector card${roomEditing ? ' inspector-editing' : ''}`}>
+          {roomEditing ? (
+            <>
+              <div className="panel-head inspector-head">
+                <div>
+                  <p className="eyebrow">Редактирование</p>
+                  <h2>Помещение</h2>
+                </div>
+                <span className="badge">2D-план</span>
+              </div>
+              <div className="inspector-body room-edit-body">
+                <p className="muted small room-edit-hint">
+                  Тяните синие маркеры на плане, чтобы менять ширину и глубину. Колонны перетаскивайте мышью, а размер — за синий уголок.
+                </p>
+                <RoomScheme room={activeRoom || room} className="room-edit-scheme" />
+                <div className="form room-edit-form">
+                  <div className="segmented compact room-shape-toggle" role="group" aria-label="Форма помещения">
+                    <button
+                      type="button"
+                      className={roomDraft?.shape === 'rect' ? 'seg active' : 'seg'}
+                      onClick={() => updateRoomDraft({ shape: 'rect' })}
+                    >
+                      Прямоугольное
+                    </button>
+                    <button
+                      type="button"
+                      className={roomDraft?.shape === 'l' ? 'seg active' : 'seg'}
+                      onClick={() => updateRoomDraft({ shape: 'l' })}
+                    >
+                      Г-образное
+                    </button>
+                  </div>
+                  <div className="grid2">
+                    <label>
+                      Ширина, см
+                      <input
+                        type="number"
+                        min="50"
+                        value={roomDraft?.widthCm ?? ''}
+                        onChange={(event) => updateRoomDraft({ widthCm: event.target.value })}
+                      />
+                    </label>
+                    <label>
+                      Глубина, см
+                      <input
+                        type="number"
+                        min="50"
+                        value={roomDraft?.depthCm ?? ''}
+                        onChange={(event) => updateRoomDraft({ depthCm: event.target.value })}
+                      />
+                    </label>
+                    {roomDraft?.shape === 'l' && (
+                      <>
+                        <label>
+                          Выступ — ширина, см
+                          <input
+                            type="number"
+                            min="40"
+                            value={roomDraft?.legWidthCm ?? ''}
+                            onChange={(event) => updateRoomDraft({ legWidthCm: event.target.value })}
+                          />
+                        </label>
+                        <label>
+                          Выступ — глубина, см
+                          <input
+                            type="number"
+                            min="40"
+                            value={roomDraft?.legDepthCm ?? ''}
+                            onChange={(event) => updateRoomDraft({ legDepthCm: event.target.value })}
+                          />
+                        </label>
+                      </>
+                    )}
+                    <label>
+                      Потолок, см
+                      <input
+                        type="number"
+                        min="150"
+                        max="1000"
+                        value={roomDraft?.ceilingHeightCm ?? ''}
+                        onChange={(event) => updateRoomDraft({ ceilingHeightCm: event.target.value })}
+                      />
+                    </label>
+                  </div>
+                </div>
+                <div className="room-columns room-edit-columns">
+                  <div className="room-columns-head">
+                    <div>
+                      <strong>Колонны</strong>
+                      <small className="muted">{(roomDraft?.columns || []).length} шт.</small>
+                    </div>
+                    <button
+                      className="button button-ghost button-small"
+                      type="button"
+                      onClick={addRoomColumnDraft}
+                    >
+                      <Icon name="plus" size={13} /> Добавить
+                    </button>
+                  </div>
+                  {(roomDraft?.columns || []).length === 0 && (
+                    <p className="muted small">Колонн нет. Добавьте опору и перетащите её на плане.</p>
+                  )}
+                  {(roomDraft?.columns || []).map((column, index) => {
+                    const selected = selectedColumnId === column.id;
+                    return (
+                      <article
+                        key={column.id}
+                        className={`edit-column-item${selected ? ' selected' : ''}`}
+                      >
+                        <div className="edit-column-head">
+                          <button
+                            type="button"
+                            className="edit-column-main"
+                            onClick={() => setSelectedColumnId(selected ? null : column.id)}
+                          >
+                            <span className="column-swatch" aria-hidden="true" />
+                            <span>
+                              <strong>Колонна {index + 1}</strong>
+                              <small>
+                                X {Math.round(Number(column.x) || 0)} · Z {Math.round(Number(column.z) || 0)} ·{' '}
+                                {Math.round(Number(column.widthCm) || 0)} × {Math.round(Number(column.depthCm) || 0)} см
+                              </small>
+                            </span>
+                          </button>
+                          <button
+                            type="button"
+                            className="popover-close edit-column-remove"
+                            aria-label={`Удалить колонну ${index + 1}`}
+                            title="Удалить колонну"
+                            onClick={() => removeRoomColumnDraft(column.id)}
+                          >
+                            <Icon name="trash" size={14} />
+                          </button>
+                        </div>
+                        {selected && (
+                          <div className="column-row column-row-inline">
+                            <label>
+                              X
+                              <input
+                                type="number"
+                                value={column.x}
+                                onChange={(event) => updateRoomColumnDraft(column.id, { x: event.target.value })}
+                              />
+                            </label>
+                            <label>
+                              Z
+                              <input
+                                type="number"
+                                value={column.z}
+                                onChange={(event) => updateRoomColumnDraft(column.id, { z: event.target.value })}
+                              />
+                            </label>
+                            <label>
+                              Ш
+                              <input
+                                type="number"
+                                min="5"
+                                value={column.widthCm}
+                                onChange={(event) => updateRoomColumnDraft(column.id, { widthCm: event.target.value })}
+                              />
+                            </label>
+                            <label>
+                              Г
+                              <input
+                                type="number"
+                                min="5"
+                                value={column.depthCm}
+                                onChange={(event) => updateRoomColumnDraft(column.id, { depthCm: event.target.value })}
+                              />
+                            </label>
+                          </div>
+                        )}
+                      </article>
+                    );
+                  })}
+                </div>
+                {roomDraftError && <div className="alert alert-error">{roomDraftError}</div>}
+              </div>
+              <div className="room-edit-footer">
+                <button
+                  className="button button-ghost button-small"
+                  type="button"
+                  onClick={cancelRoomEditing}
+                >
+                  Отмена
+                </button>
+                <button
+                  className="button button-small"
+                  type="button"
+                  disabled={Boolean(roomDraftError)}
+                  onClick={commitRoomEditing}
+                >
+                  <Icon name="check" size={14} /> Сохранить
+                </button>
+              </div>
+            </>
+          ) : (
+            <>
           <div className="panel-head inspector-head">
             <div>
               <p className="eyebrow">Инспектор</p>
@@ -1661,6 +2095,8 @@ export default function PlannerPage() {
             <span>Итого</span>
             <strong>{formatMoney(totalKopecks)}</strong>
           </div>
+            </>
+          )}
         </aside>
       </div>
 

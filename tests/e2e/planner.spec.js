@@ -9,7 +9,26 @@ async function ensureRoom(page) {
 }
 
 async function openCatalogSection(page, name) {
-  await page.locator('.catalog-tree-row', { hasText: name }).first().locator('.tree-name').click();
+  const row = page.locator('.catalog-tree-row', { hasText: name }).first();
+  const ancestors = await row.evaluate((element) => {
+    const ids = [];
+    let parentId = element.dataset.parentId;
+    while (parentId) {
+      ids.unshift(parentId);
+      const parent = document.querySelector(
+        `.catalog-tree-row[data-section-id="${parentId}"]`,
+      );
+      parentId = parent?.dataset.parentId || '';
+    }
+    return ids;
+  });
+  for (const sectionId of ancestors) {
+    const toggle = page.locator(
+      `.catalog-tree-row[data-section-id="${sectionId}"] .tree-toggle`,
+    );
+    if ((await toggle.getAttribute('aria-expanded')) === 'false') await toggle.click();
+  }
+  await row.locator('.tree-name').click();
   await expect(page.locator('.catalog-popover')).toBeVisible();
 }
 
@@ -80,6 +99,12 @@ test('десктоп: каталог и итог инспектора помещ
   await page.setViewportSize({ width: 1366, height: 768 });
   await ensureRoom(page);
   await expect(page.locator('.catalog-tree-row')).toHaveCount(35);
+  // Каталог по умолчанию свёрнут — раскрываем раздел, чтобы проверить прокрутку дерева.
+  await page
+    .locator('.catalog-tree-row', { hasText: 'Верстаки' })
+    .first()
+    .locator('.tree-toggle')
+    .click();
 
   const catalog = await page.locator('.catalog-panel').boundingBox();
   const tree = await page.locator('.catalog-tree').boundingBox();

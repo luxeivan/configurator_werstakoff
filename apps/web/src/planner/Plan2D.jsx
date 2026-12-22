@@ -9,6 +9,7 @@ import {
   itemCollidesColumns,
   layoutLabelLines,
   normalizeAngle,
+  pointInPolygon,
   polygonBounds,
   snapValue,
 } from '@planner/shared';
@@ -27,6 +28,10 @@ function clampToRoom(x, z, item, polygon) {
   };
 }
 
+function clamp(value, min, max) {
+  return Math.min(Math.max(value, min), Math.max(min, max));
+}
+
 export default function Plan2D({
   room,
   items,
@@ -35,14 +40,23 @@ export default function Plan2D({
   onUpdateItem,
   onCommitItems,
   gridStep = 5,
+  roomEditing = false,
+  selectedColumnId = null,
+  onUpdateRoom,
+  onSelectColumn,
+  onUpdateColumn,
 }) {
   const svgRef = useRef(null);
   const dragRef = useRef(null);
   const rotateRef = useRef(null);
   const panRef = useRef(null);
+  const roomDragRef = useRef(null);
+  const columnDragRef = useRef(null);
+  const columnResizeRef = useRef(null);
   const [zoom, setZoom] = useState(1);
   const [pan, setPan] = useState({ x: 0, z: 0 });
 
+  const editing = Boolean(roomEditing && onUpdateRoom);
   const polygon = room?.polygon || [];
   const columns = room?.columns || [];
   const bounds = useMemo(() => polygonBounds(polygon), [polygon]);
@@ -75,6 +89,7 @@ export default function Plan2D({
   function startItemDrag(event, item) {
     if (event.button !== 0) return;
     event.stopPropagation();
+    event.preventDefault();
     onSelect(item.id, event.shiftKey);
     if (item.locked) return;
     const [x, z] = worldPoint(event);
@@ -97,6 +112,7 @@ export default function Plan2D({
   function startRotate(event, item) {
     if (event.button !== 0 || item.locked) return;
     event.stopPropagation();
+    event.preventDefault();
     const [x, z] = worldPoint(event);
     rotateRef.current = {
       id: item.id,
@@ -109,6 +125,38 @@ export default function Plan2D({
       moved: false,
       blocked: Boolean(findPlacementConflict(item, items, polygon, GEOMETRY_EPSILON, columns)),
     };
+    svgRef.current?.setPointerCapture(event.pointerId);
+  }
+
+  function startRoomResize(event, axis) {
+    if (event.button !== 0 || !editing) return;
+    event.stopPropagation();
+    event.preventDefault();
+    roomDragRef.current = { axis, pointerId: event.pointerId };
+    svgRef.current?.setPointerCapture(event.pointerId);
+  }
+
+  function startColumnDrag(event, column) {
+    if (event.button !== 0 || !editing) return;
+    event.stopPropagation();
+    event.preventDefault();
+    onSelectColumn?.(column.id);
+    const [x, z] = worldPoint(event);
+    columnDragRef.current = {
+      id: column.id,
+      offsetX: x - (Number(column.x) || 0),
+      offsetZ: z - (Number(column.z) || 0),
+      pointerId: event.pointerId,
+    };
+    svgRef.current?.setPointerCapture(event.pointerId);
+  }
+
+  function startColumnResize(event, column) {
+    if (event.button !== 0 || !editing) return;
+    event.stopPropagation();
+    event.preventDefault();
+    onSelectColumn?.(column.id);
+    columnResizeRef.current = { id: column.id, pointerId: event.pointerId };
     svgRef.current?.setPointerCapture(event.pointerId);
   }
 
@@ -128,6 +176,78 @@ export default function Plan2D({
   }
 
   function handlePointerMove(event) {
+    if (roomDragRef.current) {
+      const drag = roomDragRef.current;
+      const [x, z] = worldPoint(event);
+      if (drag.axis === 'width') {
+        const nextWidth = Math.max(80, Math.round(snapValue(x, gridStep)));
+        const patch = { widthCm: nextWidth };
+        if (room.shape === 'l') {
+          const maxLeg = Math.max(40, nextWidth - 40);
+          patch.legWidthCm = Math.min(Math.max(40, Number(room.legWidthCm) || 40), maxLeg);
+        }
+        onUpdateRoom?.(patch);
+      } else if (drag.axis === 'depth') {
+        const nextDepth = Math.max(80, Math.round(snapValue(z, gridStep)));
+        const patch = { depthCm: nextDepth };
+        if (room.shape === 'l') {
+          const maxLeg = Math.max(40, nextDepth - 40);
+          patch.legDepthCm = Math.min(Math.max(40, Number(room.legDepthCm) || 40), maxLeg);
+        }
+        onUpdateRoom?.(patch);
+      } else if (drag.axis === 'notch' && room.shape === 'l') {
+        const maxLegW = Math.max(40, roomWidth - 40);
+        const maxLegD = Math.max(40, roomDepth - 40);
+        onUpdateRoom?.({
+          legWidthCm: clamp(Math.round(snapValue(x, gridStep)), 40, maxLegW),
+          legDepthCm: clamp(Math.round(snapValue(z, gridStep)), 40, maxLegD),
+        });
+      }
+      return;
+    }
+    if (columnDragRef.current) {
+      const drag = columnDragRef.current;
+      const column = columns.find((entry) => entry.id === drag.id);
+      if (!column) return;
+      const [px, pz] = worldPoint(event);
+      const width = Math.max(1, Number(column.widthCm) || 30);
+      const depth = Math.max(1, Number(column.depthCm) || 30);
+      const nextX = clamp(
+        snapValue(px - drag.offsetX, gridStep),
+        bounds.minX + width / 2,
+        bounds.maxX - width / 2,
+      );
+      const nextZ = clamp(
+        snapValue(pz - drag.offsetZ, gridStep),
+        bounds.minZ + depth / 2,
+        bounds.maxZ - depth / 2,
+      );
+      if (!pointInPolygon([nextX, nextZ], polygon)) return;
+      onUpdateColumn?.(column.id, { x: nextX, z: nextZ });
+      return;
+    }
+    if (columnResizeRef.current) {
+      const drag = columnResizeRef.current;
+      const column = columns.find((entry) => entry.id === drag.id);
+      if (!column) return;
+      const [px, pz] = worldPoint(event);
+      const centerX = Number(column.x) || 0;
+      const centerZ = Number(column.z) || 0;
+      const maxWidth = Math.max(10, 2 * Math.min(centerX - bounds.minX, bounds.maxX - centerX));
+      const maxDepth = Math.max(10, 2 * Math.min(centerZ - bounds.minZ, bounds.maxZ - centerZ));
+      const width = clamp(
+        Math.round(snapValue((px - centerX) * 2, gridStep)),
+        10,
+        maxWidth,
+      );
+      const depth = clamp(
+        Math.round(snapValue((pz - centerZ) * 2, gridStep)),
+        10,
+        maxDepth,
+      );
+      onUpdateColumn?.(column.id, { widthCm: width, depthCm: depth });
+      return;
+    }
     if (rotateRef.current) {
       const rotate = rotateRef.current;
       const [x, z] = worldPoint(event);
@@ -197,6 +317,9 @@ export default function Plan2D({
   }
 
   function handlePointerUp() {
+    roomDragRef.current = null;
+    columnDragRef.current = null;
+    columnResizeRef.current = null;
     const rotate = rotateRef.current;
     if (rotate) {
       if (rotate.moved) onCommitItems(rotate.before);
@@ -218,8 +341,13 @@ export default function Plan2D({
 
   if (!room) return <div className="plan-empty">Сначала создайте помещение</div>;
 
+  const widthHandleZ = room.shape === 'l' ? (Number(room.legDepthCm) || 0) / 2 : roomDepth / 2;
+  const depthHandleX = room.shape === 'l' ? (Number(room.legWidthCm) || 0) / 2 : roomWidth / 2;
+  const widthHandle = { x: bounds.maxX + 12, y: bounds.minZ + widthHandleZ };
+  const depthHandle = { x: bounds.minX + depthHandleX, y: bounds.maxZ + 12 };
+
   return (
-    <div className="plan2d">
+    <div className={`plan2d${editing ? ' plan-editing' : ''}`}>
       <div className="plan-tools">
         <button type="button" className="button button-ghost button-small" onClick={() => { setZoom(1); setPan({ x: 0, z: 0 }); }}>
           Вписать
@@ -260,7 +388,10 @@ export default function Plan2D({
           height={roomDepth + 2000}
           fill="var(--plan-bg)"
           onPointerDown={(event) => {
-            if (event.target === event.currentTarget) onSelect(null);
+            if (event.target === event.currentTarget) {
+              onSelect(null);
+              onSelectColumn?.(null);
+            }
           }}
         />
         <rect
@@ -287,29 +418,6 @@ export default function Plan2D({
           strokeLinejoin="round"
           pointerEvents="none"
         />
-
-        {columns.map((column, columnIndex) => {
-          const width = Number(column.widthCm) || 30;
-          const depth = Number(column.depthCm) || 30;
-          return (
-            <g
-              key={column.id || `column-${columnIndex}`}
-              className="plan-column"
-              transform={`translate(${Number(column.x) || 0} ${Number(column.z) || 0})`}
-              pointerEvents="none"
-            >
-              <rect
-                x={-width / 2}
-                y={-depth / 2}
-                width={width}
-                height={depth}
-                fill="url(#plan-column-hatch)"
-                stroke="var(--plan-column-stroke)"
-                strokeWidth="0.7"
-              />
-            </g>
-          );
-        })}
 
         {items.map((item, itemIndex) => {
           const product = item.product || {};
@@ -357,6 +465,7 @@ export default function Plan2D({
                 fontWeight="700"
                 pointerEvents="none"
                 clipPath={`url(#plan-label-clip-${itemIndex})`}
+                style={{ userSelect: 'none' }}
               >
                 {labelLines.map((line, index) => (
                   <tspan
@@ -382,36 +491,255 @@ export default function Plan2D({
                   onPointerDown={(event) => startRotate(event, item)}
                   style={{ cursor: 'grab' }}
                 >
-                  <title>Повернуть предмет</title>
+                  <title>Повернуть предмет (шаг 15°, Shift — 1°)</title>
+                  <circle cx="0" cy={-depth / 2 - 16} r="14" fill="transparent" />
                   <line
                     x1="0"
                     y1={-depth / 2}
                     x2="0"
-                    y2={-depth / 2 - 9}
+                    y2={-depth / 2 - 16}
                     stroke="var(--brand)"
-                    strokeWidth="0.5"
+                    strokeWidth="1.4"
+                    vectorEffect="non-scaling-stroke"
                     pointerEvents="none"
                   />
                   <circle
+                    className="rotate-knob"
                     cx="0"
-                    cy={-depth / 2 - 9}
-                    r="2.5"
+                    cy={-depth / 2 - 16}
+                    r="7.2"
                     fill="var(--plan-handle-fill)"
                     stroke="var(--brand)"
-                    strokeWidth="0.7"
-                  />
-                  <path
-                    d={`M -1.4 ${-depth / 2 - 9} A 1.4 1.4 0 1 1 1.4 ${-depth / 2 - 9}`}
-                    fill="none"
-                    stroke="var(--brand)"
-                    strokeWidth="0.45"
+                    strokeWidth="1.6"
+                    vectorEffect="non-scaling-stroke"
                     pointerEvents="none"
                   />
+                  <g transform={`translate(0 ${-depth / 2 - 16}) scale(1.3)`} pointerEvents="none">
+                    <path
+                      className="rotate-icon"
+                      d="M 2.4 -1.5 A 2.9 2.9 0 1 1 -2.2 -1.3"
+                      fill="none"
+                      stroke="var(--brand)"
+                      strokeWidth="1.2"
+                      strokeLinecap="round"
+                      vectorEffect="non-scaling-stroke"
+                    />
+                    <path
+                      className="rotate-icon"
+                      d="M -4.2 -2.6 L -2.2 -1.3 L -0.5 -2.4"
+                      fill="none"
+                      stroke="var(--brand)"
+                      strokeWidth="1.2"
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                      vectorEffect="non-scaling-stroke"
+                    />
+                  </g>
                 </g>
               )}
             </g>
           );
         })}
+
+        {columns.map((column, columnIndex) => {
+          const width = Number(column.widthCm) || 30;
+          const depth = Number(column.depthCm) || 30;
+          const selected = editing && selectedColumnId === column.id;
+          return (
+            <g
+              key={column.id || `column-${columnIndex}`}
+              className={`plan-column${editing ? ' editable' : ''}${selected ? ' selected' : ''}`}
+              transform={`translate(${Number(column.x) || 0} ${Number(column.z) || 0})`}
+              pointerEvents={editing ? 'auto' : 'none'}
+              onPointerDown={editing ? (event) => startColumnDrag(event, column) : undefined}
+              style={editing ? { cursor: 'move' } : undefined}
+            >
+              <title>Колонна {width} × {depth} см</title>
+              <rect
+                x={-width / 2}
+                y={-depth / 2}
+                width={width}
+                height={depth}
+                fill="url(#plan-column-hatch)"
+                stroke={selected ? 'var(--brand)' : 'var(--plan-column-stroke)'}
+                strokeWidth={selected ? '1.1' : '0.7'}
+              />
+              {width >= 18 && depth >= 12 && (
+                <text
+                  textAnchor="middle"
+                  dominantBaseline="middle"
+                  fontSize={Math.min(5, Math.max(2.8, Math.min(width, depth) * 0.3))}
+                  fill="var(--plan-column-stroke)"
+                  fontWeight="700"
+                  pointerEvents="none"
+                >
+                  Колонна
+                </text>
+              )}
+              {selected && (
+                <>
+                  <rect
+                    x={-width / 2 - 1.4}
+                    y={-depth / 2 - 1.4}
+                    width={width + 2.8}
+                    height={depth + 2.8}
+                    fill="none"
+                    stroke="var(--brand)"
+                    strokeWidth="0.55"
+                    strokeDasharray="2.4 1.6"
+                    pointerEvents="none"
+                  />
+                  <g
+                    className="plan-column-resize"
+                    transform={`translate(${width / 2} ${depth / 2})`}
+                    onPointerDown={(event) => startColumnResize(event, column)}
+                    style={{ cursor: 'nwse-resize' }}
+                  >
+                    <title>Изменить размер колонны</title>
+                    <circle r="10" fill="transparent" />
+                    <rect
+                      x="-4.4"
+                      y="-4.4"
+                      width="8.8"
+                      height="8.8"
+                      rx="2.1"
+                      fill="var(--brand)"
+                      stroke="var(--plan-handle-fill)"
+                      strokeWidth="0.9"
+                    />
+                    <path
+                      d="M -1.8 1.8 L 1.8 -1.8 M 0.3 -1.8 H 1.8 V 0.3 M -0.3 1.8 H -1.8 V 0.3"
+                      fill="none"
+                      stroke="#fff"
+                      strokeWidth="0.95"
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                      pointerEvents="none"
+                    />
+                  </g>
+                </>
+              )}
+            </g>
+          );
+        })}
+
+        {editing && (
+          <g className="plan-room-editor">
+            <g
+              className="plan-resize-handle"
+              onPointerDown={(event) => startRoomResize(event, 'width')}
+              style={{ cursor: 'ew-resize' }}
+            >
+              <title>Изменить ширину помещения</title>
+              <line
+                x1={bounds.maxX}
+                y1={widthHandle.y}
+                x2={widthHandle.x}
+                y2={widthHandle.y}
+                stroke="var(--brand)"
+                strokeWidth="1.2"
+                strokeDasharray="2 2"
+                vectorEffect="non-scaling-stroke"
+                pointerEvents="none"
+              />
+              <circle cx={widthHandle.x} cy={widthHandle.y} r="15" fill="transparent" />
+              <circle
+                className="resize-knob"
+                cx={widthHandle.x}
+                cy={widthHandle.y}
+                r="7.4"
+                fill="var(--plan-handle-fill)"
+                stroke="var(--brand)"
+                strokeWidth="1.6"
+                vectorEffect="non-scaling-stroke"
+              />
+              <path
+                d={`M ${widthHandle.x - 3.6} ${widthHandle.y} H ${widthHandle.x + 3.6} M ${widthHandle.x - 1.9} ${widthHandle.y - 1.9} L ${widthHandle.x - 3.6} ${widthHandle.y} L ${widthHandle.x - 1.9} ${widthHandle.y + 1.9} M ${widthHandle.x + 1.9} ${widthHandle.y - 1.9} L ${widthHandle.x + 3.6} ${widthHandle.y} L ${widthHandle.x + 1.9} ${widthHandle.y + 1.9}`}
+                fill="none"
+                stroke="var(--brand)"
+                strokeWidth="1.25"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                vectorEffect="non-scaling-stroke"
+                pointerEvents="none"
+              />
+            </g>
+            <g
+              className="plan-resize-handle"
+              onPointerDown={(event) => startRoomResize(event, 'depth')}
+              style={{ cursor: 'ns-resize' }}
+            >
+              <title>Изменить глубину помещения</title>
+              <line
+                x1={depthHandle.x}
+                y1={bounds.maxZ}
+                x2={depthHandle.x}
+                y2={depthHandle.y}
+                stroke="var(--brand)"
+                strokeWidth="1.2"
+                strokeDasharray="2 2"
+                vectorEffect="non-scaling-stroke"
+                pointerEvents="none"
+              />
+              <circle cx={depthHandle.x} cy={depthHandle.y} r="15" fill="transparent" />
+              <circle
+                className="resize-knob"
+                cx={depthHandle.x}
+                cy={depthHandle.y}
+                r="7.4"
+                fill="var(--plan-handle-fill)"
+                stroke="var(--brand)"
+                strokeWidth="1.6"
+                vectorEffect="non-scaling-stroke"
+              />
+              <path
+                d={`M ${depthHandle.x} ${depthHandle.y - 3.6} V ${depthHandle.y + 3.6} M ${depthHandle.x - 1.9} ${depthHandle.y - 1.9} L ${depthHandle.x} ${depthHandle.y - 3.6} L ${depthHandle.x + 1.9} ${depthHandle.y - 1.9} M ${depthHandle.x - 1.9} ${depthHandle.y + 1.9} L ${depthHandle.x} ${depthHandle.y + 3.6} L ${depthHandle.x + 1.9} ${depthHandle.y + 1.9}`}
+                fill="none"
+                stroke="var(--brand)"
+                strokeWidth="1.25"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                vectorEffect="non-scaling-stroke"
+                pointerEvents="none"
+              />
+            </g>
+            {room.shape === 'l' && (
+              <g
+                className="plan-resize-handle plan-notch-handle"
+                onPointerDown={(event) => startRoomResize(event, 'notch')}
+                style={{ cursor: 'nwse-resize' }}
+              >
+                <title>Изменить выступ Г-образной комнаты</title>
+                <circle
+                  cx={Number(room.legWidthCm) || 0}
+                  cy={Number(room.legDepthCm) || 0}
+                  r="15"
+                  fill="transparent"
+                />
+                <circle
+                  className="resize-knob"
+                  cx={Number(room.legWidthCm) || 0}
+                  cy={Number(room.legDepthCm) || 0}
+                  r="7.4"
+                  fill="var(--brand)"
+                  stroke="var(--plan-handle-fill)"
+                  strokeWidth="1.6"
+                  vectorEffect="non-scaling-stroke"
+                />
+                <path
+                  d={`M ${(Number(room.legWidthCm) || 0) - 2.9} ${(Number(room.legDepthCm) || 0) + 2.9} L ${(Number(room.legWidthCm) || 0) + 2.9} ${(Number(room.legDepthCm) || 0) - 2.9} M ${(Number(room.legWidthCm) || 0) + 0.6} ${(Number(room.legDepthCm) || 0) - 2.9} H ${(Number(room.legWidthCm) || 0) + 2.9} V ${(Number(room.legDepthCm) || 0) - 0.6} M ${(Number(room.legWidthCm) || 0) - 0.6} ${(Number(room.legDepthCm) || 0) + 2.9} H ${(Number(room.legWidthCm) || 0) - 2.9} V ${(Number(room.legDepthCm) || 0) + 0.6}`}
+                  fill="none"
+                  stroke="#fff"
+                  strokeWidth="1.3"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  vectorEffect="non-scaling-stroke"
+                  pointerEvents="none"
+                />
+              </g>
+            )}
+          </g>
+        )}
 
         <g pointerEvents="none" fill="var(--plan-dim)" fontSize="3.5" fontWeight="600" textAnchor="middle">
           <line x1={bounds.minX} y1={bounds.minZ - 8} x2={bounds.maxX} y2={bounds.minZ - 8} stroke="var(--plan-dim-line)" strokeWidth="0.4" />
