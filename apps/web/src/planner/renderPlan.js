@@ -54,6 +54,18 @@ export function renderPlanToCanvas(room, items, { width = 2400, height = 1600, b
   ctx.lineJoin = 'round';
   ctx.stroke();
 
+  // Columns
+  for (const column of room?.columns || []) {
+    const w = Math.max(1, Number(column.widthCm) || 30) * scale;
+    const d = Math.max(1, Number(column.depthCm) || 30) * scale;
+    const [x, z] = project([Number(column.x) || 0, Number(column.z) || 0]);
+    ctx.fillStyle = '#94a3b8';
+    ctx.strokeStyle = '#475569';
+    ctx.lineWidth = 4;
+    ctx.fillRect(x - w / 2, z - d / 2, w, d);
+    ctx.strokeRect(x - w / 2, z - d / 2, w, d);
+  }
+
   // Items
   for (const item of items || []) {
     const product = item.product || {};

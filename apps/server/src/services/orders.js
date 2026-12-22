@@ -10,6 +10,7 @@ import {
   orderItems,
   orders,
   orderStatusHistory,
+  scenes,
 } from '../db/schema.js';
 import { env } from '../config/env.js';
 import { httpError } from '../utils/httpError.js';
@@ -17,6 +18,12 @@ import { getProductByPublicId } from './products.js';
 import { getAllSettings } from './settings.js';
 import { generateOrderPdf } from './pdf.js';
 import { sendOrderSubmittedEmail } from './email.js';
+import {
+  buildScenePayload,
+  normalizeRoom,
+  sceneItemFromBuiltItem,
+  sceneItemFromOrderItem,
+} from './sceneSnapshot.js';
 
 export const ORDER_STATUSES = ['draft', 'saved', 'submitted', 'in_progress', 'done', 'cancelled'];
 export const ORDER_IMAGE_KINDS = ['plan2d', 'view3d_user', 'view3d_fit', 'front', 'profile', 'thumb'];
@@ -91,7 +98,7 @@ export async function getOrderRowByPublicId(publicId, options = {}) {
 }
 
 export async function serializeOrder(row, { history = true } = {}) {
-  const [itemRows, imageRows, historyRows] = await Promise.all([
+  const [itemRows, imageRows, historyRows, sceneShareRows] = await Promise.all([
     db.select().from(orderItems).where(eq(orderItems.orderId, row.id)).orderBy(orderItems.sort, orderItems.id),
     db.select().from(orderImages).where(eq(orderImages.orderId, row.id)).orderBy(orderImages.sort, orderImages.id),
     history
@@ -101,6 +108,7 @@ export async function serializeOrder(row, { history = true } = {}) {
           .where(eq(orderStatusHistory.orderId, row.id))
           .orderBy(orderStatusHistory.createdAt, orderStatusHistory.id)
       : Promise.resolve([]),
+    db.select({ shareToken: scenes.shareToken }).from(scenes).where(eq(scenes.orderId, row.id)).limit(1),
   ]);
 
   return {
@@ -118,6 +126,8 @@ export async function serializeOrder(row, { history = true } = {}) {
     },
     consentAt: row.consentAt,
     room: decodeJson(row.roomJson, {}),
+    scene: decodeJson(row.sceneJson, null),
+    sceneShareUrl: sceneShareRows[0] ? `/scene/${sceneShareRows[0].shareToken}` : null,
     totals: decodeJson(row.totalsJson, {}),
     currency: row.currency,
     vatMode: row.vatMode,
@@ -189,7 +199,7 @@ export async function getOrderForRequest(publicId, req) {
   return row;
 }
 
-async function buildOrderItems(inputItems) {
+export async function buildOrderItems(inputItems) {
   const result = [];
   for (const [index, input] of inputItems.entries()) {
     const product = await getProductByPublicId(input.productId);
@@ -234,6 +244,7 @@ async function buildOrderItems(inputItems) {
       name: product.name,
       sku: product.sku,
       slug: product.slug,
+      section: product.section || { name: product.section?.name || '' },
       sectionName: product.section?.name || '',
       priceKopecks: Number(product.priceKopecks),
       currency: product.currency,
@@ -244,6 +255,7 @@ async function buildOrderItems(inputItems) {
       weightKg: product.weightKg,
       imageUrl: product.imageUrl,
       options: selected,
+      productOptions: product.options || [],
       propertyValues: (product.propertyValues || []).map((value) => ({
         name: value.propertyName,
         type: value.propertyType,
@@ -282,7 +294,7 @@ function orderVatSettings(settings) {
   };
 }
 
-async function insertOrderRows(tx, { inputItems, room, contacts, req, status, settings, vat }) {
+async function insertOrderRows(tx, { inputItems, room, contacts, req, status, settings, vat, scene = null }) {
   const year = String(new Date().getFullYear());
   await tx.execute(
     sql`INSERT INTO order_counters (year, last_number, updated_at) VALUES (${year}, 1, CURRENT_TIMESTAMP(3))
@@ -298,6 +310,13 @@ async function insertOrderRows(tx, { inputItems, room, contacts, req, status, se
   const totals = calculateTotals(inputItems, vat);
   const contact = normalizeContacts(contacts);
   const statusValue = status || (contact.name && contact.phone && contact.email ? 'saved' : 'draft');
+  const sceneJson = buildScenePayload({
+    title: `Заказ ${number}`,
+    room,
+    items: inputItems.map((item, index) => sceneItemFromBuiltItem(item, index)),
+    camera: scene?.camera || null,
+    renderSettings: scene?.renderSettings || null,
+  });
 
   const [result] = await tx.insert(orders).values({
     publicId: ulid(),
@@ -313,6 +332,7 @@ async function insertOrderRows(tx, { inputItems, room, contacts, req, status, se
     comment: contact.comment,
     consentAt: contact.consent ? new Date() : null,
     roomJson: room,
+    sceneJson,
     totalsJson: totals,
     currency: 'RUB',
     vatMode: totals.vatMode,
@@ -347,10 +367,10 @@ async function insertOrderRows(tx, { inputItems, room, contacts, req, status, se
 
 export async function createOrder(input, req) {
   const settings = await getAllSettings();
-  const room = {
+  const room = normalizeRoom({
     ...input.room,
     polygon: buildRoomPolygon(input.room),
-  };
+  });
   const productItems = await buildOrderItems(input.items);
   const vat = orderVatSettings(settings);
   let created;
@@ -363,6 +383,7 @@ export async function createOrder(input, req) {
       status: input.contacts ? undefined : 'draft',
       settings,
       vat,
+      scene: input.scene || null,
     });
   });
   const order = await db
@@ -386,8 +407,36 @@ export async function updateDraftOrder(publicId, input, req) {
   const settings = await getAllSettings();
   const vat = orderVatSettings(settings);
   const room = input.room
-    ? { ...input.room, polygon: buildRoomPolygon(input.room) }
-    : decodeJson(row.roomJson, {});
+    ? normalizeRoom({ ...input.room, polygon: buildRoomPolygon(input.room) })
+    : normalizeRoom(decodeJson(row.roomJson, {}));
+  const existingScene = decodeJson(row.sceneJson, null);
+  let sceneJson = existingScene;
+  if (input.room || input.items || input.scene) {
+    let sceneItems;
+    if (items) {
+      sceneItems = items.map((item, index) => sceneItemFromBuiltItem(item, index));
+    } else {
+      const currentItems = await db
+        .select()
+        .from(orderItems)
+        .where(eq(orderItems.orderId, row.id))
+        .orderBy(orderItems.sort, orderItems.id);
+      sceneItems = currentItems.map((item, index) => sceneItemFromOrderItem(item, index));
+    }
+    const camera = input.scene && 'camera' in input.scene
+      ? input.scene.camera
+      : existingScene?.camera ?? null;
+    const renderSettings = input.scene && 'renderSettings' in input.scene
+      ? input.scene.renderSettings
+      : existingScene?.renderSettings ?? null;
+    sceneJson = buildScenePayload({
+      title: existingScene?.title || `Заказ ${row.number}`,
+      room,
+      items: sceneItems,
+      camera,
+      renderSettings,
+    });
+  }
   const contacts = input.contacts
     ? { ...normalizeContacts({
         name: row.customerName,
@@ -406,6 +455,7 @@ export async function updateDraftOrder(publicId, input, req) {
       : decodeJson(row.totalsJson, {});
     const values = {
       roomJson: room,
+      sceneJson,
       totalsJson: totals,
       vatMode: totals.vatMode || row.vatMode,
       vatRate: String(totals.vatRate ?? row.vatRate),
@@ -598,6 +648,10 @@ export async function cloneOrder(publicId, req) {
       })),
     })),
     contacts: detail.customer,
+    scene: {
+      camera: detail.scene?.camera || null,
+      renderSettings: detail.scene?.renderSettings || null,
+    },
   };
   return createOrder(input, req);
 }

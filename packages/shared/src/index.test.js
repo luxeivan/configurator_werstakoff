@@ -23,7 +23,9 @@ import {
   findPlacementContact,
   findRoomCollision,
   findItemCollisions,
+  findRotationContact,
   isWallFacingCamera,
+  itemCollidesColumns,
 } from './geometry.js';
 import { calculateTotals, itemUnitPrice, optionDelta } from './pricing.js';
 
@@ -65,6 +67,23 @@ describe('room geometry', () => {
     const existing = [{ id: 'a', x: 210, z: 180, widthCm: 100, depthCm: 100, rotationDeg: 0 }];
     const placement = findFreePlacement({ widthCm: 50, depthCm: 50 }, room, existing, 10);
     expect(findRoomCollision({ ...placement, widthCm: 50, depthCm: 50, rotationDeg: 0 }, room)).toBeNull();
+  });
+
+  it('учитывает колонны при размещении и вращении', () => {
+    const room = buildRoomPolygon({ shape: 'rect', widthCm: 420, depthCm: 360 });
+    const columns = [{ id: 'col-1', x: 210, z: 180, widthCm: 40, depthCm: 40 }];
+    const item = { id: 'a', x: 210, z: 180, widthCm: 60, depthCm: 60, rotationDeg: 0 };
+    expect(itemCollidesColumns(item, columns)).toBe(true);
+    expect(findPlacementConflict(item, [], room, 0.5, columns)).toBe('COLUMN_OVERLAP');
+    const placement = findFreePlacement({ widthCm: 50, depthCm: 50 }, room, [], 10, columns);
+    expect(itemCollidesColumns({ ...placement, widthCm: 50, depthCm: 50, rotationDeg: 0 }, columns)).toBe(false);
+
+    const narrowRoom = buildRoomPolygon({ shape: 'rect', widthCm: 200, depthCm: 160 });
+    const nearWall = { id: 'b', x: 100, z: 30, widthCm: 150, depthCm: 40, rotationDeg: 0 };
+    expect(findPlacementConflict({ ...nearWall, rotationDeg: 90 }, [], narrowRoom)).toBe('OUTSIDE_ROOM');
+    const safeDeg = findRotationContact(0, 90, nearWall, [], narrowRoom, []);
+    expect(safeDeg).toBeLessThan(90);
+    expect(findPlacementConflict({ ...nearWall, rotationDeg: safeDeg }, [], narrowRoom)).toBeNull();
   });
 });
 

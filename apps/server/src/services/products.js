@@ -367,6 +367,42 @@ export async function updateProduct(id, input) {
   return getProductById(id, { includeInactive: true });
 }
 
+export function bulkPriceValue(currentKopecks, mode, value) {
+  const current = Math.max(0, Number(currentKopecks) || 0);
+  const amount = Number(value) || 0;
+  let next = current;
+  if (mode === 'percent') next = Math.round(current * (1 + amount / 100));
+  else if (mode === 'fixed') next = current + Math.round(amount * 100);
+  else if (mode === 'set') next = Math.round(amount * 100);
+  return Math.max(0, next);
+}
+
+export async function bulkUpdateProductPrices({ productIds, mode, value }) {
+  const ids = [...new Set(productIds.map((id) => Number(id)).filter((id) => id > 0))];
+  if (!ids.length) throw httpError(400, 'PRODUCTS_REQUIRED', 'Выберите товары');
+  if (mode === 'percent' && (value < -100 || value > 10000)) {
+    throw httpError(400, 'PRICE_VALUE_INVALID', 'Процент должен быть от -100 до 10000');
+  }
+  if ((mode === 'fixed' || mode === 'set') && mode === 'set' && value < 0) {
+    throw httpError(400, 'PRICE_VALUE_INVALID', 'Цена не может быть отрицательной');
+  }
+  const rows = await db
+    .select({ id: products.id, priceKopecks: products.priceKopecks })
+    .from(products)
+    .where(inArray(products.id, ids));
+  if (!rows.length) throw httpError(404, 'PRODUCT_NOT_FOUND', 'Товары не найдены');
+  const now = new Date();
+  await db.transaction(async (tx) => {
+    for (const row of rows) {
+      const next = bulkPriceValue(row.priceKopecks, mode, value);
+      if (next !== Number(row.priceKopecks)) {
+        await tx.update(products).set({ priceKopecks: next, updatedAt: now }).where(eq(products.id, row.id));
+      }
+    }
+  });
+  return { updated: rows.length, productIds: rows.map((row) => row.id) };
+}
+
 export async function deleteProduct(id) {
   const existing = await getProductById(id, { includeInactive: true });
   if (!existing) throw httpError(404, 'PRODUCT_NOT_FOUND', 'Товар не найден');

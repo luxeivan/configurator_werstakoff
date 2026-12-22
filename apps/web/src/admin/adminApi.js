@@ -50,6 +50,7 @@ export const adminApi = {
   createProduct: (body) => apiFetch('/api/admin/products', { method: 'POST', body }),
   updateProduct: (id, body) => apiFetch(`/api/admin/products/${id}`, { method: 'PATCH', body }),
   deleteProduct: (id) => apiFetch(`/api/admin/products/${id}`, { method: 'DELETE' }),
+  bulkUpdatePrices: (body) => apiFetch('/api/admin/products/bulk-price', { method: 'POST', body }),
 
   saveProductProperties: (id, values) =>
     apiFetch(`/api/admin/products/${id}/properties`, { method: 'PUT', body: { values } }),

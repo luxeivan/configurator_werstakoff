@@ -10,6 +10,7 @@ import { configRouter } from './routes/config.js';
 import { authRouter } from './routes/auth.js';
 import { catalogRouter } from './routes/catalog.js';
 import { ordersRouter } from './routes/orders.js';
+import { scenesRouter } from './routes/scenes.js';
 import { adminRouter } from './routes/admin/index.js';
 import { sessionMiddleware } from './middleware/session.js';
 import { loadAuthUser } from './middleware/auth.js';
@@ -60,6 +61,7 @@ export function createApp() {
   app.use('/api/auth', authRouter);
   app.use('/api/catalog', catalogRouter);
   app.use('/api/orders', loadAuthUser, ordersRouter);
+  app.use('/api/scenes', loadAuthUser, scenesRouter);
   app.use('/api/admin', adminRouter);
 
   app.use(

@@ -380,6 +380,7 @@ export const orders = mysqlTable(
       onDelete: 'set null',
     }),
     accessTokenHash: char('access_token_hash', { length: 64 }),
+    sceneJson: json('scene_json'),
     version: int('version').notNull().default(1),
     createdAt: createdAt(),
     updatedAt: updatedAt(),
@@ -461,6 +462,36 @@ export const orderStatusHistory = mysqlTable(
   }),
 );
 
+export const scenes = mysqlTable(
+  'scenes',
+  {
+    id: id(),
+    publicId: char('public_id', { length: 26 }).notNull(),
+    shareToken: char('share_token', { length: 48 }).notNull(),
+    title: varchar('title', { length: 255 }).notNull().default(''),
+    userId: bigint('user_id', { mode: 'number', unsigned: true }).references(() => users.id, {
+      onDelete: 'set null',
+    }),
+    customerSessionHash: char('customer_session_hash', { length: 64 }),
+    orderId: bigint('order_id', { mode: 'number', unsigned: true }).references(() => orders.id, {
+      onDelete: 'set null',
+    }),
+    roomJson: json('room_json').notNull(),
+    itemsJson: json('items_json').notNull(),
+    cameraJson: json('camera_json'),
+    renderSettingsJson: json('render_settings_json'),
+    createdAt: createdAt(),
+    updatedAt: updatedAt(),
+  },
+  (table) => ({
+    publicId: uniqueIndex('scenes_public_id_uq').on(table.publicId),
+    shareToken: uniqueIndex('scenes_share_token_uq').on(table.shareToken),
+    user: index('scenes_user_idx').on(table.userId),
+    session: index('scenes_session_idx').on(table.customerSessionHash),
+    order: index('scenes_order_idx').on(table.orderId),
+  }),
+);
+
 export const schema = {
   users,
   settings,
@@ -479,4 +510,5 @@ export const schema = {
   orderItems,
   orderImages,
   orderStatusHistory,
+  scenes,
 };

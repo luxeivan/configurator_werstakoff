@@ -19,6 +19,15 @@ export const orderItemSchema = z.object({
   options: z.array(option).max(30).default([]),
 });
 
+export const roomColumnSchema = z.object({
+  id: z.string().trim().max(64).optional(),
+  x: z.coerce.number(),
+  z: z.coerce.number(),
+  widthCm: z.coerce.number().min(1).max(2000),
+  depthCm: z.coerce.number().min(1).max(2000),
+  heightCm: z.coerce.number().min(1).max(2000).optional(),
+});
+
 export const roomSchema = z.object({
   shape: z.enum(['rect', 'l']).default('rect'),
   widthCm: z.coerce.number().min(50).max(5000),
@@ -27,7 +36,20 @@ export const roomSchema = z.object({
   legDepthCm: z.coerce.number().min(1).max(4999).optional(),
   ceilingHeightCm: z.coerce.number().min(150).max(1000).default(270),
   polygon: z.array(z.tuple([z.coerce.number(), z.coerce.number()])).optional(),
+  columns: z.array(roomColumnSchema).max(100).optional().default([]),
 });
+
+export const scenePayloadSchema = z.object({
+  title: z.string().trim().max(255).optional().default(''),
+  room: roomSchema,
+  items: z.array(orderItemSchema).min(1).max(100),
+  camera: z.any().optional().nullable(),
+  renderSettings: z.any().optional().nullable(),
+});
+
+export const sceneUpdateSchema = scenePayloadSchema
+  .partial({ title: true, room: true, items: true, camera: true, renderSettings: true })
+  .refine((value) => Object.keys(value).length > 0, { message: 'Нет данных для изменения' });
 
 export const contactsSchema = z.object({
   name: z.string().trim().min(2).max(255),
@@ -39,12 +61,21 @@ export const contactsSchema = z.object({
   consent: z.boolean(),
 });
 
+export const orderSceneSchema = z
+  .object({
+    camera: z.any().optional().nullable(),
+    renderSettings: z.any().optional().nullable(),
+  })
+  .optional()
+  .nullable();
+
 export const createOrderSchema = z.object({
   room: roomSchema,
   items: z.array(orderItemSchema).min(1).max(100),
   contacts: contactsSchema.partial({ name: true, phone: true, email: true, consent: true }).optional(),
   vatMode: z.enum(['none', 'included', 'added']).optional(),
   vatRate: z.coerce.number().min(0).max(100).optional(),
+  scene: orderSceneSchema,
 });
 
 export const createOrderDraftSchema = createOrderSchema.partial({

@@ -17,6 +17,7 @@ import {
   updateDraftOrder,
 } from '../services/orders.js';
 import { generateOrderPdf } from '../services/pdf.js';
+import { createSceneFromOrder } from '../services/scenes.js';
 import { writeAudit } from '../services/audit.js';
 import { orderImageUpload } from '../middleware/upload.js';
 
@@ -97,6 +98,26 @@ ordersRouter.post('/:id/pdf', async (req, res) => {
       pdfUrl: `/api/orders/${req.params.id}/pdf`,
       fileId: file.publicId,
       sizeBytes: Number(file.sizeBytes),
+    },
+  });
+});
+
+ordersRouter.post('/:id/scene', async (req, res) => {
+  const row = await getOrderForRequest(req.params.id, req);
+  const scene = await createSceneFromOrder(row);
+  await writeAudit({
+    actorUserId: req.session.userId,
+    action: 'order.scene.share',
+    entityType: 'order',
+    entityId: row.publicId,
+    meta: { sceneId: scene.publicId },
+    req,
+  });
+  res.status(201).json({
+    data: {
+      publicId: scene.publicId,
+      shareToken: scene.shareToken,
+      shareUrl: scene.shareUrl,
     },
   });
 });

@@ -229,7 +229,27 @@ export function findRoomCollision(item, polygon, tolerance = GEOMETRY_EPSILON) {
   return obbOutsideRoom(corners, polygon, tolerance) ? 'OUTSIDE_ROOM' : null;
 }
 
-export function findItemCollisions(items, tolerance = GEOMETRY_EPSILON) {
+export function roomColumns(room) {
+  return Array.isArray(room?.columns) ? room.columns.filter(Boolean) : [];
+}
+
+export function itemCollidesColumns(item, columns = [], tolerance = GEOMETRY_EPSILON) {
+  if (!item || !columns?.length) return false;
+  for (const column of columns) {
+    if (item.id && column.id && item.id === column.id) continue;
+    const obstacle = {
+      x: Number(column.x) || 0,
+      z: Number(column.z) || 0,
+      widthCm: Number(column.widthCm) || 30,
+      depthCm: Number(column.depthCm) || 30,
+      rotationDeg: Number(column.rotationDeg) || 0,
+    };
+    if (obbOverlap(item, obstacle, tolerance)) return true;
+  }
+  return false;
+}
+
+export function findItemCollisions(items, tolerance = GEOMETRY_EPSILON, columns = []) {
   const collisions = new Set();
   for (let i = 0; i < items.length; i += 1) {
     for (let j = i + 1; j < items.length; j += 1) {
@@ -238,6 +258,7 @@ export function findItemCollisions(items, tolerance = GEOMETRY_EPSILON) {
         collisions.add(items[j].id);
       }
     }
+    if (itemCollidesColumns(items[i], columns, tolerance)) collisions.add(items[i].id);
   }
   return collisions;
 }
@@ -246,13 +267,36 @@ export function findItemCollisions(items, tolerance = GEOMETRY_EPSILON) {
  * Проверяет, можно ли поставить item в предложенную позицию.
  * Возвращает null, если место свободно, иначе OUTSIDE_ROOM или ITEM_OVERLAP.
  */
-export function findPlacementConflict(item, items = [], polygon = [], tolerance = GEOMETRY_EPSILON) {
+export function findPlacementConflict(
+  item,
+  items = [],
+  polygon = [],
+  tolerance = GEOMETRY_EPSILON,
+  columns = [],
+) {
   if (polygon?.length && findRoomCollision(item, polygon, tolerance)) return 'OUTSIDE_ROOM';
   for (const other of items) {
     if (other.id === item.id) continue;
     if (obbOverlap(item, other, tolerance)) return 'ITEM_OVERLAP';
   }
+  if (itemCollidesColumns(item, columns, tolerance)) return 'COLUMN_OVERLAP';
   return null;
+}
+
+export function findRotationContact(fromDeg, toDeg, item, items = [], polygon = [], columns = []) {
+  let delta = ((normalizeAngle(toDeg) - normalizeAngle(fromDeg) + 540) % 360) - 180;
+  let free = 0;
+  let blocked = 1;
+  for (let index = 0; index < 14; index += 1) {
+    const t = (free + blocked) / 2;
+    const rotationDeg = normalizeAngle(fromDeg + delta * t);
+    if (findPlacementConflict({ ...item, rotationDeg }, items, polygon, GEOMETRY_EPSILON, columns)) {
+      blocked = t;
+    } else {
+      free = t;
+    }
+  }
+  return normalizeAngle(fromDeg + delta * free);
 }
 
 /**
@@ -260,7 +304,7 @@ export function findPlacementConflict(item, items = [], polygon = [], tolerance 
  * Нужна, чтобы предмет останавливался вплотную к стене/другому предмету,
  * а не за несколько сантиметров до него.
  */
-export function findPlacementContact(from, to, items = [], polygon = [], steps = 14) {
+export function findPlacementContact(from, to, items = [], polygon = [], steps = 14, columns = []) {
   let free = 0;
   let blocked = 1;
   for (let index = 0; index < steps; index += 1) {
@@ -270,7 +314,7 @@ export function findPlacementContact(from, to, items = [], polygon = [], steps =
       x: Number(from.x) + (Number(to.x) - Number(from.x)) * t,
       z: Number(from.z) + (Number(to.z) - Number(from.z)) * t,
     };
-    if (findPlacementConflict(candidate, items, polygon)) blocked = t;
+    if (findPlacementConflict(candidate, items, polygon, GEOMETRY_EPSILON, columns)) blocked = t;
     else free = t;
   }
   return {
@@ -279,7 +323,7 @@ export function findPlacementContact(from, to, items = [], polygon = [], steps =
   };
 }
 
-export function findFreePlacement(product, polygon, items, stepCm = 10) {
+export function findFreePlacement(product, polygon, items, stepCm = 10, columns = []) {
   const bounds = polygonBounds(polygon);
   const width = Number(product.widthCm);
   const depth = Number(product.depthCm);
@@ -293,8 +337,7 @@ export function findFreePlacement(product, polygon, items, stepCm = 10) {
 
   function fits(x, z) {
     const candidate = { id: '__candidate__', x, z, widthCm: width, depthCm: depth, rotationDeg: 0 };
-    if (findRoomCollision(candidate, polygon)) return false;
-    return !items.some((item) => obbOverlap(candidate, item, GEOMETRY_EPSILON));
+    return !findPlacementConflict(candidate, items, polygon, GEOMETRY_EPSILON, columns);
   }
 
   if (fits(startX, startZ)) return { x: startX, z: startZ };

@@ -97,6 +97,15 @@ export default function CheckoutPage() {
     }
   }, []);
 
+  function readPlannerCamera() {
+    try {
+      const raw = sessionStorage.getItem('planner-camera');
+      return raw ? JSON.parse(raw) : null;
+    } catch {
+      return null;
+    }
+  }
+
   function field(name, value) {
     setForm((current) => ({ ...current, [name]: value }));
     setError('');
@@ -132,6 +141,10 @@ export default function CheckoutPage() {
             options: item.selectedOptions || [],
           })),
           contacts: form,
+          scene: {
+            camera: sceneRef.current?.getCamera?.() || readPlannerCamera(),
+            renderSettings: null,
+          },
         },
       });
       if (!draftOrder) setDraftOrder(created);

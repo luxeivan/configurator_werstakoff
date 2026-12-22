@@ -43,11 +43,28 @@ export const usePlannerStore = create(
       selectedIds: [],
       past: [],
       future: [],
+      remoteSceneId: null,
+      remoteSceneTitle: '',
+
+      setRemoteScene: (remoteSceneId, remoteSceneTitle = '') =>
+        set({ remoteSceneId, remoteSceneTitle }),
+
+      loadProject: (room, items = []) =>
+        set({ room, items, selectedIds: [], past: [], future: [] }),
 
       setRoom: (room) =>
         set((state) => record(state, { room, selectedIds: [] })),
 
-      clearProject: () => set({ room: null, items: [], selectedIds: [], past: [], future: [] }),
+      clearProject: () =>
+        set({
+          room: null,
+          items: [],
+          selectedIds: [],
+          past: [],
+          future: [],
+          remoteSceneId: null,
+          remoteSceneTitle: '',
+        }),
 
       addItem: (product, placement) =>
         set((state) => {
@@ -253,13 +270,19 @@ export const usePlannerStore = create(
     }),
     {
       name: 'iron-planner-project',
-      version: 1,
+      version: 2,
       migrate: (persisted, version) => {
         if (!persisted) return persisted;
         if (version < 1) return { ...persisted, items: persisted.items || [] };
+        if (version < 2) return { ...persisted, remoteSceneId: null, remoteSceneTitle: '' };
         return persisted;
       },
-      partialize: (state) => ({ room: state.room, items: state.items }),
+      partialize: (state) => ({
+        room: state.room,
+        items: state.items,
+        remoteSceneId: state.remoteSceneId,
+        remoteSceneTitle: state.remoteSceneTitle,
+      }),
       merge: (persisted, current) => ({
         ...current,
         ...(persisted || {}),

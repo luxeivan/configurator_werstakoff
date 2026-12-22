@@ -43,6 +43,12 @@ export const productUpdateSchema = productCreateSchema
   .partial()
   .refine((value) => Object.keys(value).length > 0, { message: 'Нет данных для изменения' });
 
+export const productBulkPriceSchema = z.object({
+  productIds: z.array(z.coerce.number().int().positive()).min(1).max(5000),
+  mode: z.enum(['percent', 'fixed', 'set']),
+  value: z.coerce.number().finite(),
+});
+
 export const propertyCreateSchema = z.object({
   name: z.string().trim().min(1).max(120),
   code: z

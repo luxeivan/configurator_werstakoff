@@ -1,9 +1,12 @@
 import { useMemo, useRef, useState } from 'react';
 import {
+  GEOMETRY_EPSILON,
   findItemCollisions,
   findPlacementConflict,
   findPlacementContact,
   findRoomCollision,
+  findRotationContact,
+  itemCollidesColumns,
   layoutLabelLines,
   normalizeAngle,
   polygonBounds,
@@ -35,11 +38,13 @@ export default function Plan2D({
 }) {
   const svgRef = useRef(null);
   const dragRef = useRef(null);
+  const rotateRef = useRef(null);
   const panRef = useRef(null);
   const [zoom, setZoom] = useState(1);
   const [pan, setPan] = useState({ x: 0, z: 0 });
 
   const polygon = room?.polygon || [];
+  const columns = room?.columns || [];
   const bounds = useMemo(() => polygonBounds(polygon), [polygon]);
   const roomWidth = Math.max(1, bounds.maxX - bounds.minX);
   const roomDepth = Math.max(1, bounds.maxZ - bounds.minZ);
@@ -51,11 +56,11 @@ export default function Plan2D({
   const collisionIds = useMemo(() => {
     const ids = new Set();
     for (const item of items) {
-      if (findRoomCollision(item, polygon)) ids.add(item.id);
+      if (findRoomCollision(item, polygon) || itemCollidesColumns(item, columns)) ids.add(item.id);
     }
-    for (const id of findItemCollisions(items)) ids.add(id);
+    for (const id of findItemCollisions(items, GEOMETRY_EPSILON, columns)) ids.add(id);
     return ids;
-  }, [items, polygon]);
+  }, [items, polygon, columns]);
 
   function worldPoint(event) {
     const svg = svgRef.current;
@@ -81,10 +86,28 @@ export default function Plan2D({
       startZ: item.z,
       before: items,
       moved: false,
-      blocked: Boolean(findPlacementConflict(item, items, polygon)),
+      blocked: Boolean(findPlacementConflict(item, items, polygon, GEOMETRY_EPSILON, columns)),
       lastX: item.x,
       lastZ: item.z,
       pointerId: event.pointerId,
+    };
+    svgRef.current?.setPointerCapture(event.pointerId);
+  }
+
+  function startRotate(event, item) {
+    if (event.button !== 0 || item.locked) return;
+    event.stopPropagation();
+    const [x, z] = worldPoint(event);
+    rotateRef.current = {
+      id: item.id,
+      item,
+      center: [item.x, item.z],
+      startPointerAngle: (Math.atan2(z - item.z, x - item.x) * 180) / Math.PI,
+      startRotation: Number(item.rotationDeg) || 0,
+      last: Number(item.rotationDeg) || 0,
+      before: items,
+      moved: false,
+      blocked: Boolean(findPlacementConflict(item, items, polygon, GEOMETRY_EPSILON, columns)),
     };
     svgRef.current?.setPointerCapture(event.pointerId);
   }
@@ -105,6 +128,28 @@ export default function Plan2D({
   }
 
   function handlePointerMove(event) {
+    if (rotateRef.current) {
+      const rotate = rotateRef.current;
+      const [x, z] = worldPoint(event);
+      const pointerAngle = (Math.atan2(z - rotate.center[1], x - rotate.center[0]) * 180) / Math.PI;
+      const raw = rotate.startRotation + (pointerAngle - rotate.startPointerAngle);
+      const step = event.shiftKey ? 1 : 15;
+      const snapped = normalizeAngle(Math.round(raw / step) * step);
+      const candidate = { ...rotate.item, rotationDeg: snapped };
+      const conflict = findPlacementConflict(candidate, items, polygon, GEOMETRY_EPSILON, columns);
+      let nextDeg = snapped;
+      if (conflict && !rotate.blocked) {
+        nextDeg = findRotationContact(rotate.last, snapped, rotate.item, items, polygon, columns);
+      } else if (!conflict) {
+        rotate.blocked = false;
+      } else {
+        rotate.blocked = true;
+      }
+      if (Math.abs(nextDeg - rotate.last) > 0.01) rotate.moved = true;
+      rotate.last = nextDeg;
+      onUpdateItem(rotate.id, { rotationDeg: nextDeg });
+      return;
+    }
     if (!dragRef.current && panRef.current) {
       const panState = panRef.current;
       const dx = (event.clientX - panState.startClient[0]) * panState.scale[0];
@@ -126,7 +171,7 @@ export default function Plan2D({
       polygon,
     );
     const candidate = { ...drag.item, x: snapped.x, z: snapped.z };
-    const conflict = findPlacementConflict(candidate, items, polygon);
+    const conflict = findPlacementConflict(candidate, items, polygon, GEOMETRY_EPSILON, columns);
     let nextX = snapped.x;
     let nextZ = snapped.z;
     if (conflict && !drag.blocked) {
@@ -136,6 +181,8 @@ export default function Plan2D({
         candidate,
         items,
         polygon,
+        14,
+        columns,
       );
       nextX = contact.x;
       nextZ = contact.z;
@@ -150,6 +197,11 @@ export default function Plan2D({
   }
 
   function handlePointerUp() {
+    const rotate = rotateRef.current;
+    if (rotate) {
+      if (rotate.moved) onCommitItems(rotate.before);
+      rotateRef.current = null;
+    }
     const drag = dragRef.current;
     if (drag) {
       if (drag.moved) onCommitItems(drag.before);
@@ -190,10 +242,14 @@ export default function Plan2D({
       >
         <defs>
           <pattern id="plan-grid" width="10" height="10" patternUnits="userSpaceOnUse">
-            <path d="M 10 0 L 0 0 0 10" fill="none" stroke="#e2e8f0" strokeWidth="0.12" />
+            <path d="M 10 0 L 0 0 0 10" fill="none" stroke="var(--plan-grid-line)" strokeWidth="0.12" />
           </pattern>
           <pattern id="plan-grid-major" width="50" height="50" patternUnits="userSpaceOnUse">
-            <path d="M 50 0 L 0 0 0 50" fill="none" stroke="#cbd5e1" strokeWidth="0.18" />
+            <path d="M 50 0 L 0 0 0 50" fill="none" stroke="var(--plan-grid-major)" strokeWidth="0.18" />
+          </pattern>
+          <pattern id="plan-column-hatch" width="4" height="4" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">
+            <rect width="4" height="4" fill="var(--plan-column-fill)" />
+            <line x1="0" y1="0" x2="0" y2="4" stroke="var(--plan-column-stroke)" strokeWidth="0.7" />
           </pattern>
         </defs>
 
@@ -202,7 +258,7 @@ export default function Plan2D({
           y={bounds.minZ - 1000}
           width={roomWidth + 2000}
           height={roomDepth + 2000}
-          fill="#fbfcfe"
+          fill="var(--plan-bg)"
           onPointerDown={(event) => {
             if (event.target === event.currentTarget) onSelect(null);
           }}
@@ -225,12 +281,35 @@ export default function Plan2D({
         />
         <polygon
           points={polygon.map(([x, z]) => `${x},${z}`).join(' ')}
-          fill="rgba(29, 78, 216, 0.035)"
-          stroke="#0f172a"
+          fill="var(--plan-room-fill)"
+          stroke="var(--plan-room-stroke)"
           strokeWidth="1.2"
           strokeLinejoin="round"
           pointerEvents="none"
         />
+
+        {columns.map((column, columnIndex) => {
+          const width = Number(column.widthCm) || 30;
+          const depth = Number(column.depthCm) || 30;
+          return (
+            <g
+              key={column.id || `column-${columnIndex}`}
+              className="plan-column"
+              transform={`translate(${Number(column.x) || 0} ${Number(column.z) || 0})`}
+              pointerEvents="none"
+            >
+              <rect
+                x={-width / 2}
+                y={-depth / 2}
+                width={width}
+                height={depth}
+                fill="url(#plan-column-hatch)"
+                stroke="var(--plan-column-stroke)"
+                strokeWidth="0.7"
+              />
+            </g>
+          );
+        })}
 
         {items.map((item, itemIndex) => {
           const product = item.product || {};
@@ -262,11 +341,11 @@ export default function Plan2D({
                 width={width}
                 height={depth}
                 rx="1"
-                fill={collision ? '#fee2e2' : selected ? '#dbeafe' : '#eef4ff'}
-                stroke={collision ? '#dc2626' : selected ? '#1d4ed8' : '#64748b'}
+                fill={collision ? 'var(--plan-collision-fill)' : selected ? 'var(--plan-selected-fill)' : 'var(--plan-item-fill)'}
+                stroke={collision ? 'var(--plan-collision-stroke)' : selected ? 'var(--plan-selected-stroke)' : 'var(--plan-item-stroke)'}
                 strokeWidth={selected ? '0.9' : '0.55'}
               />
-              <line x1={-width / 2} y1={depth / 2} x2={width / 2} y2={depth / 2} stroke="#1d4ed8" strokeWidth="0.5" opacity="0.5" />
+              <line x1={-width / 2} y1={depth / 2} x2={width / 2} y2={depth / 2} stroke="var(--plan-selected-stroke)" strokeWidth="0.5" opacity="0.5" />
               <clipPath id={`plan-label-clip-${itemIndex}`}>
                 <rect x={-width / 2} y={-depth / 2} width={width} height={depth} />
               </clipPath>
@@ -274,7 +353,7 @@ export default function Plan2D({
                 textAnchor="middle"
                 dominantBaseline="middle"
                 fontSize={labelFontSize}
-                fill={collision ? '#991b1b' : '#1e3a8a'}
+                fill={collision ? 'var(--plan-collision-text)' : 'var(--plan-item-text)'}
                 fontWeight="700"
                 pointerEvents="none"
                 clipPath={`url(#plan-label-clip-${itemIndex})`}
@@ -289,7 +368,7 @@ export default function Plan2D({
                   </tspan>
                 ))}
               </text>
-              <text textAnchor="middle" y={depth / 2 + 6.8} fontSize="4" fill="#475569" pointerEvents="none">
+              <text textAnchor="middle" y={depth / 2 + 6.8} fontSize="4" fill="var(--plan-dim)" pointerEvents="none">
                 {width} × {depth}
               </text>
               {item.locked && (
@@ -297,14 +376,47 @@ export default function Plan2D({
                   🔒
                 </text>
               )}
+              {selected && selectedIds.length === 1 && !item.locked && (
+                <g
+                  className="plan-rotate-handle"
+                  onPointerDown={(event) => startRotate(event, item)}
+                  style={{ cursor: 'grab' }}
+                >
+                  <title>Повернуть предмет</title>
+                  <line
+                    x1="0"
+                    y1={-depth / 2}
+                    x2="0"
+                    y2={-depth / 2 - 9}
+                    stroke="var(--brand)"
+                    strokeWidth="0.5"
+                    pointerEvents="none"
+                  />
+                  <circle
+                    cx="0"
+                    cy={-depth / 2 - 9}
+                    r="2.5"
+                    fill="var(--plan-handle-fill)"
+                    stroke="var(--brand)"
+                    strokeWidth="0.7"
+                  />
+                  <path
+                    d={`M -1.4 ${-depth / 2 - 9} A 1.4 1.4 0 1 1 1.4 ${-depth / 2 - 9}`}
+                    fill="none"
+                    stroke="var(--brand)"
+                    strokeWidth="0.45"
+                    pointerEvents="none"
+                  />
+                </g>
+              )}
             </g>
           );
         })}
 
-        <g pointerEvents="none" fill="#475569" fontSize="3.5" fontWeight="600" textAnchor="middle">
-          <line x1={bounds.minX} y1={bounds.minZ - 8} x2={bounds.maxX} y2={bounds.minZ - 8} stroke="#94a3b8" strokeWidth="0.4" />
+        <g pointerEvents="none" fill="var(--plan-dim)" fontSize="3.5" fontWeight="600" textAnchor="middle">
+          <line x1={bounds.minX} y1={bounds.minZ - 8} x2={bounds.maxX} y2={bounds.minZ - 8} stroke="var(--plan-dim-line)" strokeWidth="0.4" />
           <text x={(bounds.minX + bounds.maxX) / 2} y={bounds.minZ - 11}>{roomWidth} см</text>
-          <line x1={bounds.minX - 8} y1={bounds.minZ} x2={bounds.minX - 8} y2={bounds.maxZ} stroke="#94a3b8" strokeWidth="0.4" />
+          <line x1={bounds.minX - 8} y1={bounds.minZ} x2={bounds.minX - 8} y2={bounds.maxZ} stroke="var(--plan-dim-line)" strokeWidth="0.4" />
           <text transform={`translate(${bounds.minX - 12} ${(bounds.minZ + bounds.maxZ) / 2}) rotate(-90)`}>{roomDepth} см</text>
         </g>
       </svg>
@@ -312,6 +424,7 @@ export default function Plan2D({
         <span><i className="legend-dot room" /> помещение</span>
         <span><i className="legend-dot selected" /> выбрано</span>
         <span><i className="legend-dot collision" /> конфликт</span>
+        {columns.length > 0 && <span><i className="legend-dot column" /> колонна</span>}
       </div>
     </div>
   );

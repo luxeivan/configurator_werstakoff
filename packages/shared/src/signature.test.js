@@ -44,4 +44,17 @@ describe('projectSignature', () => {
   it('корректно обрабатывает пустой проект', () => {
     expect(projectSignature(null, [])).toBe('||');
   });
+
+  it('учитывает колонны и выбранные опции', () => {
+    const plain = projectSignature(room, [item('p1', 100, 80, 0)]);
+    const withColumn = projectSignature(
+      { ...room, columns: [{ id: 'c1', x: 200, z: 120, widthCm: 30, depthCm: 30 }] },
+      [item('p1', 100, 80, 0)],
+    );
+    const withOption = projectSignature(room, [
+      { ...item('p1', 100, 80, 0), selectedOptions: [{ propertyId: 1, paramId: 2 }] },
+    ]);
+    expect(withColumn).not.toBe(plain);
+    expect(withOption).not.toBe(plain);
+  });
 });

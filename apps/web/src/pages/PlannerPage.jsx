@@ -1,6 +1,7 @@
 import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
+  GEOMETRY_EPSILON,
   ROOM_DEFAULTS,
   buildRoomPolygon,
   findFreePlacement,
@@ -8,6 +9,7 @@ import {
   findRoomCollision,
   formatCm,
   formatMoney,
+  itemCollidesColumns,
   itemUnitPrice,
   polygonArea,
   polygonPerimeter,
@@ -50,7 +52,13 @@ function emptyRoom() {
     legWidthCm: 180,
     legDepthCm: 160,
     ceilingHeightCm: ROOM_DEFAULTS.ceilingHeightCm,
+    columns: [],
   };
+}
+
+function makeColumnId() {
+  if (typeof crypto !== 'undefined' && crypto.randomUUID) return `col-${crypto.randomUUID()}`;
+  return `col-${Date.now()}-${Math.random().toString(16).slice(2)}`;
 }
 
 function RoomEditor({ initial, onSave, onCancel, title }) {
@@ -71,13 +79,55 @@ function RoomEditor({ initial, onSave, onCancel, title }) {
     setForm((current) => ({ ...current, [name]: value }));
   }
 
+  function addColumn() {
+    setForm((current) => ({
+      ...current,
+      columns: [
+        ...(current.columns || []),
+        {
+          id: makeColumnId(),
+          x: Math.round((Number(current.widthCm) || 420) / 2),
+          z: Math.round((Number(current.depthCm) || 360) / 2),
+          widthCm: 30,
+          depthCm: 30,
+        },
+      ],
+    }));
+  }
+
+  function updateColumn(index, patch) {
+    setForm((current) => ({
+      ...current,
+      columns: (current.columns || []).map((column, columnIndex) =>
+        columnIndex === index ? { ...column, ...patch } : column,
+      ),
+    }));
+  }
+
+  function removeColumn(index) {
+    setForm((current) => ({
+      ...current,
+      columns: (current.columns || []).filter((_, columnIndex) => columnIndex !== index),
+    }));
+  }
+
+  function submit(event) {
+    event.preventDefault();
+    if (invalid) return;
+    const columns = (form.columns || []).map((column, index) => ({
+      id: column.id || `col-${Date.now()}-${index}`,
+      x: Number(column.x) || 0,
+      z: Number(column.z) || 0,
+      widthCm: Math.max(1, Number(column.widthCm) || 30),
+      depthCm: Math.max(1, Number(column.depthCm) || 30),
+    }));
+    onSave({ ...form, columns, polygon });
+  }
+
   return (
     <form
       className="card form room-editor"
-      onSubmit={(event) => {
-        event.preventDefault();
-        if (!invalid) onSave({ ...form, polygon });
-      }}
+      onSubmit={submit}
     >
       <div className="hero compact room-editor-head">
         <div>
@@ -158,6 +208,68 @@ function RoomEditor({ initial, onSave, onCancel, title }) {
         </label>
       </div>
 
+      <div className="room-columns">
+        <div className="room-columns-head">
+          <div>
+            <strong>Колонны</strong>
+            <small className="muted">Препятствия на плане и в 3D</small>
+          </div>
+          <button className="button button-ghost button-small" type="button" onClick={addColumn}>
+            <Icon name="plus" size={13} /> Добавить колонну
+          </button>
+        </div>
+        {(form.columns || []).length === 0 && (
+          <p className="muted small">Колонн нет. Добавьте, если в помещении есть выступы или опоры.</p>
+        )}
+        {(form.columns || []).map((column, index) => (
+          <div className="column-row" key={column.id || index}>
+            <label>
+              X, см
+              <input
+                type="number"
+                value={column.x}
+                onChange={(event) => updateColumn(index, { x: event.target.value })}
+              />
+            </label>
+            <label>
+              Z, см
+              <input
+                type="number"
+                value={column.z}
+                onChange={(event) => updateColumn(index, { z: event.target.value })}
+              />
+            </label>
+            <label>
+              Ширина, см
+              <input
+                type="number"
+                min="1"
+                value={column.widthCm}
+                onChange={(event) => updateColumn(index, { widthCm: event.target.value })}
+              />
+            </label>
+            <label>
+              Глубина, см
+              <input
+                type="number"
+                min="1"
+                value={column.depthCm}
+                onChange={(event) => updateColumn(index, { depthCm: event.target.value })}
+              />
+            </label>
+            <button
+              className="button button-ghost button-small danger column-remove"
+              type="button"
+              aria-label="Удалить колонну"
+              title="Удалить колонну"
+              onClick={() => removeColumn(index)}
+            >
+              <Icon name="trash" size={13} />
+            </button>
+          </div>
+        ))}
+      </div>
+
       {invalid && (
         <div className="alert alert-error">
           Проверьте размеры: для Г-формы выступы должны быть меньше сторон.
@@ -199,6 +311,10 @@ export default function PlannerPage() {
   const pushSelectedToWall = usePlannerStore((state) => state.pushSelectedToWall);
   const undo = usePlannerStore((state) => state.undo);
   const redo = usePlannerStore((state) => state.redo);
+  const remoteSceneId = usePlannerStore((state) => state.remoteSceneId);
+  const remoteSceneTitle = usePlannerStore((state) => state.remoteSceneTitle);
+  const setRemoteScene = usePlannerStore((state) => state.setRemoteScene);
+  const loadProject = usePlannerStore((state) => state.loadProject);
 
   const [tree, setTree] = useState([]);
   const [products, setProducts] = useState([]);
@@ -226,12 +342,61 @@ export default function PlannerPage() {
   const [roomEditorOpen, setRoomEditorOpen] = useState(!room);
   const [notice, setNotice] = useState('');
   const [error, setError] = useState('');
+  const [sceneSaving, setSceneSaving] = useState(false);
+  const [shareOpen, setShareOpen] = useState(false);
+  const [shareUrl, setShareUrl] = useState('');
+  const [shareBusy, setShareBusy] = useState(false);
+  const [draftsOpen, setDraftsOpen] = useState(false);
+  const [drafts, setDrafts] = useState([]);
+  const [draftsLoading, setDraftsLoading] = useState(false);
+  const [draftBusy, setDraftBusy] = useState(false);
+  const [collapsedSections, setCollapsedSections] = useState(() => new Set());
   const sceneRef = useRef(null);
   const popoverRef = useRef(null);
   const activeInspectorRef = useRef(null);
   const clipboardRef = useRef(null);
 
   const flatSections = useMemo(() => flatten(tree), [tree]);
+  const sectionTreeMeta = useMemo(() => {
+    const byId = new Map(flatSections.map((section) => [section.id, section]));
+    const hasChildren = new Set();
+    for (const section of flatSections) {
+      if (section.parentId) hasChildren.add(section.parentId);
+    }
+    return { byId, hasChildren };
+  }, [flatSections]);
+
+  function isSectionHidden(section) {
+    let parentId = section.parentId;
+    while (parentId) {
+      if (collapsedSections.has(parentId)) return true;
+      parentId = sectionTreeMeta.byId.get(parentId)?.parentId;
+    }
+    return false;
+  }
+
+  function isDescendantSection(sectionIdToCheck, ancestorId) {
+    let current = sectionTreeMeta.byId.get(sectionIdToCheck);
+    while (current?.parentId) {
+      if (current.parentId === ancestorId) return true;
+      current = sectionTreeMeta.byId.get(current.parentId);
+    }
+    return false;
+  }
+
+  function toggleSectionCollapse(sectionIdToToggle) {
+    const willCollapse = !collapsedSections.has(sectionIdToToggle);
+    setCollapsedSections((current) => {
+      const next = new Set(current);
+      if (next.has(sectionIdToToggle)) next.delete(sectionIdToToggle);
+      else next.add(sectionIdToToggle);
+      return next;
+    });
+    if (willCollapse && sectionId && isDescendantSection(sectionId, sectionIdToToggle)) {
+      setSectionId(null);
+      setSearch('');
+    }
+  }
 
   function applyLocalRender(patch) {
     setLocalRender((prev) => {
@@ -488,10 +653,12 @@ export default function PlannerPage() {
   const collisionInfo = useMemo(() => {
     const result = new Map();
     if (!room) return result;
+    const columns = room.columns || [];
     for (const item of items) {
       if (findRoomCollision(item, room.polygon)) result.set(item.id, 'OUTSIDE_ROOM');
+      else if (itemCollidesColumns(item, columns)) result.set(item.id, 'COLUMN_OVERLAP');
     }
-    for (const id of findItemCollisions(items)) {
+    for (const id of findItemCollisions(items, GEOMETRY_EPSILON, columns)) {
       result.set(id, result.get(id) || 'ITEM_OVERLAP');
     }
     return result;
@@ -507,7 +674,9 @@ export default function PlannerPage() {
         text:
           code === 'OUTSIDE_ROOM'
             ? `${item?.product?.name || 'Предмет'} выходит за границы помещения`
-            : `${item?.product?.name || 'Предмет'} пересекается с другим предметом`,
+            : code === 'COLUMN_OVERLAP'
+              ? `${item?.product?.name || 'Предмет'} пересекается с колонной`
+              : `${item?.product?.name || 'Предмет'} пересекается с другим предметом`,
       });
     }
     return list;
@@ -543,7 +712,7 @@ export default function PlannerPage() {
     setError('');
     try {
       const product = await apiFetch(`/api/catalog/products/${productSummary.publicId}`);
-      const placement = findFreePlacement(product, room.polygon, items, 10);
+      const placement = findFreePlacement(product, room.polygon, items, 10, room.columns || []);
       addItem(product, {
         ...placement,
         rotationDeg: 0,
@@ -557,7 +726,8 @@ export default function PlannerPage() {
         depthCm: product.depthCm,
         rotationDeg: 0,
       };
-      const collides = findRoomCollision(candidate, room.polygon);
+      const collides =
+        findRoomCollision(candidate, room.polygon) || itemCollidesColumns(candidate, room.columns || []);
       setNotice(
         collides
           ? 'Свободное место не найдено — предмет добавлен в центр'
@@ -579,6 +749,140 @@ export default function PlannerPage() {
   function updateSelected(patch) {
     if (!selectedItem) return;
     updateItem(selectedItem.id, patch);
+  }
+
+  function buildSceneRequest() {
+    return {
+      title: remoteSceneTitle || `Помещение ${room.widthCm}×${room.depthCm} см`,
+      room,
+      items: items.map((item) => ({
+        productId: item.product.publicId,
+        placement: {
+          x: item.x,
+          z: item.z,
+          rotationDeg: item.rotationDeg,
+          elevationCm: item.elevationCm || 0,
+        },
+        quantity: item.quantity,
+        options: item.selectedOptions || [],
+      })),
+      camera: sceneRef.current?.getCamera?.() || null,
+      renderSettings: localRender || null,
+    };
+  }
+
+  async function saveSceneDraft({ silent = false } = {}) {
+    if (!room) {
+      setError('Сначала задайте помещение');
+      return null;
+    }
+    if (!items.length) {
+      setError('Добавьте хотя бы один предмет перед сохранением сцены');
+      return null;
+    }
+    setSceneSaving(true);
+    setError('');
+    try {
+      const body = buildSceneRequest();
+      let scene;
+      try {
+        scene = remoteSceneId
+          ? await apiFetch(`/api/scenes/${remoteSceneId}`, { method: 'PATCH', body })
+          : await apiFetch('/api/scenes', { method: 'POST', body });
+      } catch (err) {
+        if (!remoteSceneId || err.status !== 404) throw err;
+        scene = await apiFetch('/api/scenes', { method: 'POST', body });
+      }
+      setRemoteScene(scene.publicId, scene.title);
+      if (!silent) setNotice('Черновик 3D-проекта сохранён');
+      return scene;
+    } catch (err) {
+      setError(err.message);
+      return null;
+    } finally {
+      setSceneSaving(false);
+    }
+  }
+
+  async function handleShareScene() {
+    setShareBusy(true);
+    setShareUrl('');
+    const scene = await saveSceneDraft({ silent: true });
+    if (scene) {
+      setShareUrl(`${window.location.origin}${scene.shareUrl || `/scene/${scene.shareToken}`}`);
+      setShareOpen(true);
+    }
+    setShareBusy(false);
+  }
+
+  async function copyShareLink() {
+    try {
+      await navigator.clipboard.writeText(shareUrl);
+      setNotice('Ссылка скопирована в буфер обмена');
+    } catch {
+      setNotice('Скопируйте ссылку вручную');
+    }
+  }
+
+  async function loadDrafts() {
+    setDraftsLoading(true);
+    try {
+      setDrafts(await apiFetch('/api/scenes'));
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setDraftsLoading(false);
+    }
+  }
+
+  function openDraftsModal() {
+    setDraftsOpen(true);
+    loadDrafts();
+  }
+
+  async function openDraft(sceneSummary) {
+    setDraftBusy(true);
+    setError('');
+    try {
+      const scene = await apiFetch(`/api/scenes/${sceneSummary.publicId}`);
+      loadProject(scene.room, scene.items || []);
+      setRemoteScene(scene.publicId, scene.title);
+      setDraftsOpen(false);
+      setSectionId(null);
+      if (scene.camera) {
+        try {
+          sessionStorage.setItem('planner-camera', JSON.stringify(scene.camera));
+        } catch {
+          // sessionStorage may be unavailable
+        }
+        window.setTimeout(() => sceneRef.current?.setCamera?.(scene.camera), 280);
+      }
+      setNotice(`Черновик «${scene.title}» загружен`);
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setDraftBusy(false);
+    }
+  }
+
+  async function removeDraft(sceneSummary) {
+    if (!window.confirm(`Удалить черновик «${sceneSummary.title}»?`)) return;
+    setDraftBusy(true);
+    try {
+      await apiFetch(`/api/scenes/${sceneSummary.publicId}`, { method: 'DELETE' });
+      if (remoteSceneId === sceneSummary.publicId) setRemoteScene(null, '');
+      await loadDrafts();
+      setNotice('Черновик удалён');
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setDraftBusy(false);
+    }
+  }
+
+  function shareDraft(sceneSummary) {
+    setShareUrl(`${window.location.origin}${sceneSummary.shareUrl}`);
+    setShareOpen(true);
   }
 
   function goCheckout() {
@@ -667,6 +971,32 @@ export default function PlannerPage() {
           >
             Комната
           </button>
+          <button
+            className="button button-ghost button-small"
+            type="button"
+            disabled={sceneSaving || !room || !items.length}
+            onClick={() => saveSceneDraft()}
+            title="Сохранить черновик 3D-проекта на сервере"
+          >
+            <Icon name="download" size={13} /> Сохранить черновик
+          </button>
+          <button
+            className="button button-ghost button-small"
+            type="button"
+            onClick={openDraftsModal}
+            title="Сохранённые черновики"
+          >
+            Черновики
+          </button>
+          <button
+            className="button button-ghost button-small"
+            type="button"
+            disabled={shareBusy || sceneSaving || !room || !items.length}
+            onClick={handleShareScene}
+            title="Сохранить сцену и получить ссылку на 3D-просмотр"
+          >
+            <Icon name="share" size={13} /> Ссылка на 3D
+          </button>
           <button className="button" type="button" onClick={goCheckout}>
             Оформить · {formatMoney(totalKopecks)}
           </button>
@@ -691,24 +1021,45 @@ export default function PlannerPage() {
               {!catalogLoading && flatSections.length === 0 && (
                 <p className="muted small">Разделов пока нет.</p>
               )}
-              {flatSections.map((section) => (
-                <div
-                  key={section.id}
-                  className={`tree-row catalog-tree-row ${sectionId === section.id ? 'active' : ''}`}
-                  style={{ paddingLeft: `${8 + section.depth * 14}px` }}
-                >
-                  <button
-                    type="button"
-                    className="tree-name"
-                    onClick={() => toggleSection(section)}
-                    aria-haspopup="dialog"
-                    aria-expanded={sectionId === section.id}
+              {flatSections.map((section) => {
+                const hasChildren = sectionTreeMeta.hasChildren.has(section.id);
+                const collapsed = collapsedSections.has(section.id);
+                const hidden = isSectionHidden(section);
+                return (
+                  <div
+                    key={section.id}
+                    className={`tree-row catalog-tree-row ${sectionId === section.id ? 'active' : ''} ${hidden ? 'collapsed-hidden' : ''}`}
+                    style={{ paddingLeft: `${4 + section.depth * 14}px` }}
                   >
-                    <span>{section.name}</span>
-                    <small>{sectionProductCounts.get(section.id) ?? section.productCount}</small>
-                  </button>
-                </div>
-              ))}
+                    {hasChildren ? (
+                      <button
+                        type="button"
+                        className="tree-toggle"
+                        aria-label={collapsed ? `Раскрыть раздел ${section.name}` : `Свернуть раздел ${section.name}`}
+                        aria-expanded={!collapsed}
+                        onClick={(event) => {
+                          event.stopPropagation();
+                          toggleSectionCollapse(section.id);
+                        }}
+                      >
+                        <Icon name={collapsed ? 'chevron-right' : 'chevron-down'} size={12} />
+                      </button>
+                    ) : (
+                      <span className="tree-toggle tree-toggle-empty" aria-hidden="true" />
+                    )}
+                    <button
+                      type="button"
+                      className="tree-name"
+                      onClick={() => toggleSection(section)}
+                      aria-haspopup="dialog"
+                      aria-expanded={sectionId === section.id}
+                    >
+                      <span>{section.name}</span>
+                      <small>{sectionProductCounts.get(section.id) ?? section.productCount}</small>
+                    </button>
+                  </div>
+                );
+              })}
             </div>
             <p className="muted small catalog-hint">Выберите раздел — товары откроются рядом.</p>
           </aside>
@@ -1322,6 +1673,102 @@ export default function PlannerPage() {
               onSave={applyRoom}
               onCancel={room ? () => setRoomEditorOpen(false) : null}
             />
+          </div>
+        </div>
+      )}
+
+      {shareOpen && (
+        <div className="modal-backdrop" onClick={() => setShareOpen(false)}>
+          <div className="modal-card narrow-card" onClick={(event) => event.stopPropagation()}>
+            <div className="panel-head">
+              <div>
+                <p className="eyebrow">3D-сцена</p>
+                <h2>Ссылка на сцену</h2>
+              </div>
+              <button
+                className="button button-ghost button-small"
+                type="button"
+                onClick={() => setShareOpen(false)}
+              >
+                Закрыть
+              </button>
+            </div>
+            <p className="muted small">
+              Сцена сохранена в том виде, в котором она сейчас: помещение, мебель, опции и камера.
+              Ссылка открывает её в режиме просмотра без редактирования.
+            </p>
+            <div className="share-link-row">
+              <input readOnly value={shareUrl} aria-label="Ссылка на 3D-сцену" onFocus={(event) => event.target.select()} />
+              <button className="button button-small" type="button" onClick={copyShareLink}>
+                <Icon name="copy" size={13} /> Копировать
+              </button>
+            </div>
+            <div className="actions">
+              <a className="button button-ghost button-small" href={shareUrl} target="_blank" rel="noreferrer">
+                Открыть сцену
+              </a>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {draftsOpen && (
+        <div className="modal-backdrop" onClick={() => setDraftsOpen(false)}>
+          <div className="modal-card narrow-card drafts-modal" onClick={(event) => event.stopPropagation()}>
+            <div className="panel-head">
+              <div>
+                <p className="eyebrow">Черновики</p>
+                <h2>Сохранённые 3D-проекты</h2>
+              </div>
+              <button
+                className="button button-ghost button-small"
+                type="button"
+                onClick={() => setDraftsOpen(false)}
+              >
+                Закрыть
+              </button>
+            </div>
+            {draftsLoading && <p className="muted small">Загружаем черновики…</p>}
+            {!draftsLoading && drafts.length === 0 && (
+              <p className="muted small">Черновиков пока нет. Нажмите «Сохранить черновик» в планировщике.</p>
+            )}
+            <div className="draft-list">
+              {drafts.map((draft) => (
+                <article className="draft-item" key={draft.publicId}>
+                  <div className="draft-item-info">
+                    <strong>{draft.title || 'Без названия'}</strong>
+                    <small>
+                      {new Date(draft.updatedAt || draft.createdAt).toLocaleString('ru-RU')} · предметов: {draft.itemsCount}
+                    </small>
+                  </div>
+                  <div className="actions">
+                    <button
+                      className="button button-small"
+                      type="button"
+                      disabled={draftBusy}
+                      onClick={() => openDraft(draft)}
+                    >
+                      Открыть
+                    </button>
+                    <button
+                      className="button button-ghost button-small"
+                      type="button"
+                      onClick={() => shareDraft(draft)}
+                    >
+                      Ссылка
+                    </button>
+                    <button
+                      className="button button-ghost button-small danger"
+                      type="button"
+                      disabled={draftBusy}
+                      onClick={() => removeDraft(draft)}
+                    >
+                      Удалить
+                    </button>
+                  </div>
+                </article>
+              ))}
+            </div>
           </div>
         </div>
       )}

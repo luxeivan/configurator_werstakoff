@@ -184,14 +184,14 @@ function clampItemPosition(item, room, x, z, rotationDeg = item.rotationDeg) {
   };
 }
 
-function findRotationContact(fromDeg, toDeg, item, items, polygon) {
+function findRotationContact(fromDeg, toDeg, item, items, polygon, columns = []) {
   let delta = ((normalizeAngle(toDeg) - normalizeAngle(fromDeg) + 540) % 360) - 180;
   let free = 0;
   let blocked = 1;
   for (let index = 0; index < 14; index += 1) {
     const t = (free + blocked) / 2;
     const rotationDeg = normalizeAngle(fromDeg + delta * t);
-    if (findPlacementConflict({ ...item, rotationDeg }, items, polygon)) blocked = t;
+    if (findPlacementConflict({ ...item, rotationDeg }, items, polygon, 0.5, columns)) blocked = t;
     else free = t;
   }
   return normalizeAngle(fromDeg + delta * free);
@@ -564,6 +564,8 @@ const Scene3D = forwardRef(function Scene3D({ room, items = [], selectedIds = []
           item,
           itemsRef.current,
           roomRef.current?.polygon || [],
+          0.5,
+          roomRef.current?.columns || [],
         );
         transformDragRef.current = {
           before: itemsRef.current,
@@ -607,6 +609,8 @@ const Scene3D = forwardRef(function Scene3D({ room, items = [], selectedIds = []
         candidate,
         itemsRef.current,
         roomRef.current?.polygon || [],
+        0.5,
+        roomRef.current?.columns || [],
       );
       if (conflict && !drag.blocked) {
         if (transform.mode === 'rotate') {
@@ -616,6 +620,7 @@ const Scene3D = forwardRef(function Scene3D({ room, items = [], selectedIds = []
             item,
             itemsRef.current,
             roomRef.current?.polygon || [],
+            roomRef.current?.columns || [],
           );
           object.rotation.y = -(contactDeg * Math.PI) / 180;
           drag.last = { x: drag.last.x, z: drag.last.z, rotationDeg: contactDeg };
@@ -625,6 +630,8 @@ const Scene3D = forwardRef(function Scene3D({ room, items = [], selectedIds = []
             candidate,
             itemsRef.current,
             roomRef.current?.polygon || [],
+            14,
+            roomRef.current?.columns || [],
           );
           object.position.x = contact.x;
           object.position.z = contact.z;
@@ -797,6 +804,30 @@ const Scene3D = forwardRef(function Scene3D({ room, items = [], selectedIds = []
       wall.userData.wallNormal = [dz / length, -dx / length];
       wall.userData.wallCenter = [(x1 + x2) / 2, (z1 + z2) / 2];
       group.add(wall);
+    }
+    const columnMaterial = new THREE.MeshStandardMaterial({
+      color: '#8d99a8',
+      roughness: 0.82,
+      metalness: 0.08,
+    });
+    for (const [index, column] of (room.columns || []).entries()) {
+      const columnWidth = Math.max(1, Number(column.widthCm) || 30);
+      const columnDepth = Math.max(1, Number(column.depthCm) || 30);
+      const columnHeight = Math.max(1, Number(column.heightCm) || height);
+      const pillar = new THREE.Mesh(
+        new THREE.BoxGeometry(columnWidth, columnHeight, columnDepth),
+        columnMaterial,
+      );
+      pillar.position.set(
+        Number(column.x) || 0,
+        columnHeight / 2,
+        Number(column.z) || 0,
+      );
+      pillar.castShadow = true;
+      pillar.receiveShadow = true;
+      pillar.name = `room-column-${column.id || index}`;
+      pillar.userData.column = true;
+      group.add(pillar);
     }
     // Большая непрозрачная плоскость вместо координатной сетки: уходит к горизонту.
     const groundSize = 30000;

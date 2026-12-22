@@ -3,6 +3,7 @@ import { Router } from 'express';
 import { httpError } from '../../utils/httpError.js';
 import { parseBody } from '../../utils/validate.js';
 import {
+  productBulkPriceSchema,
   productCreateSchema,
   productOptionsSchema,
   productPropertiesSchema,
@@ -20,6 +21,7 @@ import {
 } from '../../services/sections.js';
 import {
   addProductImage,
+  bulkUpdateProductPrices,
   createProduct,
   deleteProduct,
   deleteProductImage,
@@ -118,6 +120,20 @@ adminCatalogRouter.get('/products', async (req, res) => {
     data: result.items,
     meta: { total: result.total, page: result.page, limit: result.limit },
   });
+});
+
+adminCatalogRouter.post('/products/bulk-price', async (req, res) => {
+  const input = parseBody(productBulkPriceSchema, req.body);
+  const result = await bulkUpdateProductPrices(input);
+  await writeAudit({
+    actorUserId: req.session.userId,
+    action: 'product.bulk_price',
+    entityType: 'product',
+    entityId: 'bulk',
+    meta: { mode: input.mode, value: input.value, count: result.updated },
+    req,
+  });
+  res.json({ data: result });
 });
 
 adminCatalogRouter.get('/products/:id', async (req, res) => {

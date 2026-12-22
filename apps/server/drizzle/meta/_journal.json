@@ -29,6 +29,13 @@
       "when": 1792932712363,
       "tag": "0003_deep_tempest",
       "breakpoints": true
+    },
+    {
+      "idx": 4,
+      "version": "5",
+      "when": 1797946454320,
+      "tag": "0004_rich_gambit",
+      "breakpoints": true
     }
   ]
 }

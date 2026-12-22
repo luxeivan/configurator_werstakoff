@@ -10,6 +10,8 @@ import AdminCatalogPage from './pages/AdminCatalogPage.jsx';
 import AdminOrdersPage from './pages/AdminOrdersPage.jsx';
 import LoginPage from './pages/LoginPage.jsx';
 import NotFoundPage from './pages/NotFoundPage.jsx';
+import SceneViewerPage from './pages/SceneViewerPage.jsx';
+import ThemeToggle from './components/ThemeToggle.jsx';
 import brandLogo from './assets/brand/logo.svg';
 
 // Вход в админку — только по прямому адресу /admin (без ссылок в UI для обычных пользователей).
@@ -55,27 +57,29 @@ export default function App() {
             </NavLink>
           ))}
         </nav>
-        {loading ? (
-          <span className="muted small">проверка сессии…</span>
-        ) : user ? (
-          <div className="user-box">
-            <span className="user-chip" title={user.email}>
-              {user.name || user.email}
-              <small>{ROLE_LABELS[user.role] || user.role}</small>
-            </span>
-            <button type="button" className="button button-ghost button-small" onClick={handleLogout}>
-              Выйти
-            </button>
-          </div>
-        ) : (
-          <span />
-        )}
+        <div className="topbar-tools">
+          <ThemeToggle />
+          {loading ? (
+            <span className="muted small">проверка сессии…</span>
+          ) : user ? (
+            <div className="user-box">
+              <span className="user-chip" title={user.email}>
+                {user.name || user.email}
+                <small>{ROLE_LABELS[user.role] || user.role}</small>
+              </span>
+              <button type="button" className="button button-ghost button-small" onClick={handleLogout}>
+                Выйти
+              </button>
+            </div>
+          ) : null}
+        </div>
       </header>
       <main className="main">
         <Routes>
           <Route path="/" element={<PlannerPage />} />
           <Route path="/checkout" element={<CheckoutPage />} />
           <Route path="/orders" element={<OrdersPage />} />
+          <Route path="/scene/:token" element={<SceneViewerPage />} />
           <Route path="/admin" element={<AdminHomePage />} />
           <Route path="/admin/catalog" element={<AdminCatalogPage />} />
           <Route path="/admin/properties" element={<AdminPropertiesPage />} />

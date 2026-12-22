@@ -30,6 +30,11 @@ export default function AdminCatalogPage() {
   const [notice, setNotice] = useState('');
   const [busy, setBusy] = useState(false);
   const [dictionaryOpen, setDictionaryOpen] = useState(false);
+  const [selectedPriceIds, setSelectedPriceIds] = useState(() => new Set());
+  const [bulkPriceOpen, setBulkPriceOpen] = useState(false);
+  const [bulkMode, setBulkMode] = useState('percent');
+  const [bulkValue, setBulkValue] = useState('');
+  const [bulkBusy, setBulkBusy] = useState(false);
 
   const flatSections = useMemo(() => flatten(sections), [sections]);
   const visibleProducts = useMemo(() => {
@@ -102,6 +107,55 @@ export default function AdminCatalogPage() {
       setError(err.message);
     } finally {
       setBusy(false);
+    }
+  }
+
+  function togglePriceSelection(productId) {
+    setSelectedPriceIds((current) => {
+      const next = new Set(current);
+      if (next.has(productId)) next.delete(productId);
+      else next.add(productId);
+      return next;
+    });
+  }
+
+  function toggleAllVisibleForPrice() {
+    setSelectedPriceIds((current) => {
+      const allSelected = visibleProducts.length > 0 && visibleProducts.every((product) => current.has(product.id));
+      const next = new Set(current);
+      for (const product of visibleProducts) {
+        if (allSelected) next.delete(product.id);
+        else next.add(product.id);
+      }
+      return next;
+    });
+  }
+
+  async function applyBulkPrice(event) {
+    event.preventDefault();
+    const ids = [...selectedPriceIds];
+    if (!ids.length) {
+      setError('Выберите хотя бы один товар');
+      return;
+    }
+    const numericValue = Number(String(bulkValue).replace(',', '.'));
+    if (!Number.isFinite(numericValue)) {
+      setError('Введите числовое значение');
+      return;
+    }
+    setBulkBusy(true);
+    setError('');
+    try {
+      const result = await adminApi.bulkUpdatePrices({ productIds: ids, mode: bulkMode, value: numericValue });
+      setBulkPriceOpen(false);
+      setBulkValue('');
+      setSelectedPriceIds(new Set());
+      setNotice(`Цены обновлены у ${result.updated} товаров`);
+      await loadProducts();
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setBulkBusy(false);
     }
   }
 
@@ -190,6 +244,15 @@ export default function AdminCatalogPage() {
                 Импорт ZIP
               </button>
               <button
+                className="button button-ghost button-small"
+                type="button"
+                disabled={!selectedPriceIds.size}
+                onClick={() => setBulkPriceOpen(true)}
+                title="Изменить цены выбранных товаров"
+              >
+                Цены ({selectedPriceIds.size})
+              </button>
+              <button
                 className="button button-small"
                 type="button"
                 onClick={() => {
@@ -203,36 +266,58 @@ export default function AdminCatalogPage() {
             </div>
           </div>
 
-          <input
-            className="search-input"
-            value={search}
-            onChange={(event) => setSearch(event.target.value)}
-            placeholder="Поиск по названию или SKU"
-          />
+          <div className="product-list-toolbar">
+            <input
+              className="search-input"
+              value={search}
+              onChange={(event) => setSearch(event.target.value)}
+              placeholder="Поиск по названию или SKU"
+            />
+            <label className="bulk-select-all">
+              <input
+                type="checkbox"
+                checked={
+                  visibleProducts.length > 0 &&
+                  visibleProducts.every((product) => selectedPriceIds.has(product.id))
+                }
+                onChange={toggleAllVisibleForPrice}
+              />
+              <span>Выбрать все</span>
+            </label>
+          </div>
 
           <div className="product-list">
             {busy && <p className="muted small">Загружаем…</p>}
             {!busy && visibleProducts.length === 0 && <p className="muted small">Товаров нет.</p>}
             {visibleProducts.map((product) => (
-              <button
-                key={product.id}
-                type="button"
-                className={`product-row ${selectedProduct?.id === product.id ? 'active' : ''}`}
-                onClick={() => openProduct(product.id)}
-              >
-                <span className="product-row-main">
-                  <strong>{product.name}</strong>
-                  <small>
-                    {formatCm(product.widthCm)} × {formatCm(product.depthCm)} × {formatCm(product.heightCm)}
-                  </small>
-                </span>
-                <span className="product-row-side">
-                  <strong>{product.priceKopecks > 0 ? formatMoney(product.priceKopecks) : 'По запросу'}</strong>
-                  <small className={product.isActive ? 'ok-text' : 'warn-text'}>
-                    {product.isActive ? 'опубликован' : 'скрыт'}
-                  </small>
-                </span>
-              </button>
+              <div className="product-row-wrap" key={product.id}>
+                <label className="product-select" title="Выбрать для групповой цены">
+                  <input
+                    type="checkbox"
+                    checked={selectedPriceIds.has(product.id)}
+                    onChange={() => togglePriceSelection(product.id)}
+                    aria-label={`Выбрать товар ${product.name}`}
+                  />
+                </label>
+                <button
+                  type="button"
+                  className={`product-row ${selectedProduct?.id === product.id ? 'active' : ''}`}
+                  onClick={() => openProduct(product.id)}
+                >
+                  <span className="product-row-main">
+                    <strong>{product.name}</strong>
+                    <small>
+                      {formatCm(product.widthCm)} × {formatCm(product.depthCm)} × {formatCm(product.heightCm)}
+                    </small>
+                  </span>
+                  <span className="product-row-side">
+                    <strong>{product.priceKopecks > 0 ? formatMoney(product.priceKopecks) : 'По запросу'}</strong>
+                    <small className={product.isActive ? 'ok-text' : 'warn-text'}>
+                      {product.isActive ? 'опубликован' : 'скрыт'}
+                    </small>
+                  </span>
+                </button>
+              </div>
             ))}
           </div>
         </section>
@@ -256,6 +341,63 @@ export default function AdminCatalogPage() {
           </div>
         )}
       </div>
+
+      {bulkPriceOpen && (
+        <div className="modal-backdrop" onClick={() => setBulkPriceOpen(false)}>
+          <div className="modal-card narrow-card" onClick={(event) => event.stopPropagation()}>
+            <div className="panel-head">
+              <div>
+                <p className="eyebrow">Групповое изменение</p>
+                <h2>Цены товаров ({selectedPriceIds.size})</h2>
+              </div>
+              <button
+                className="button button-ghost button-small"
+                type="button"
+                onClick={() => setBulkPriceOpen(false)}
+              >
+                Закрыть
+              </button>
+            </div>
+            <form className="form" onSubmit={applyBulkPrice}>
+              <label>
+                Операция
+                <select value={bulkMode} onChange={(event) => setBulkMode(event.target.value)}>
+                  <option value="percent">Изменить на %</option>
+                  <option value="fixed">Прибавить / вычесть ₽</option>
+                  <option value="set">Установить цену, ₽</option>
+                </select>
+              </label>
+              <label>
+                {bulkMode === 'percent'
+                  ? 'Процент, %'
+                  : bulkMode === 'fixed'
+                    ? 'Сумма, ₽ (минус — вычесть)'
+                    : 'Новая цена, ₽'}
+                <input
+                  type="number"
+                  step="0.01"
+                  required
+                  value={bulkValue}
+                  onChange={(event) => setBulkValue(event.target.value)}
+                  placeholder={bulkMode === 'percent' ? 'Например, 5 или -3' : 'Например, 1500'}
+                />
+              </label>
+              <p className="muted small">
+                Выбрано товаров: {selectedPriceIds.size}. Цены пересчитаются в копейках, нулевые
+                позиции «по запросу» при процентной операции останутся нулевыми.
+              </p>
+              <div className="actions">
+                <button className="button" type="submit" disabled={bulkBusy || !selectedPriceIds.size}>
+                  {bulkBusy ? 'Сохраняем…' : 'Применить'}
+                </button>
+                <button className="button button-ghost" type="button" onClick={() => setBulkPriceOpen(false)}>
+                  Отмена
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
 
       {dictionaryOpen && (
         <div className="modal-backdrop" onClick={() => setDictionaryOpen(false)}>
