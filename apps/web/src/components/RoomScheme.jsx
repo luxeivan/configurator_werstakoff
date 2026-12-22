@@ -61,7 +61,7 @@ export default function RoomScheme({ room, className = '' }) {
           return (
             <g
               key={column.id || `scheme-column-${index}`}
-              transform={`translate(${Number(column.x) || 0} ${Number(column.z) || 0})`}
+              transform={`translate(${Number(column.x) || 0} ${Number(column.z) || 0}) rotate(${Number(column.rotationDeg) || 0})`}
             >
               <rect
                 x={-columnWidth / 2}

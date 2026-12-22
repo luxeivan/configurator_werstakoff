@@ -77,6 +77,9 @@ describe('room geometry', () => {
     expect(findPlacementConflict(item, [], room, 0.5, columns)).toBe('COLUMN_OVERLAP');
     const placement = findFreePlacement({ widthCm: 50, depthCm: 50 }, room, [], 10, columns);
     expect(itemCollidesColumns({ ...placement, widthCm: 50, depthCm: 50, rotationDeg: 0 }, columns)).toBe(false);
+    const itemAtEnd = { id: 'b', x: 210, z: 215, widthCm: 30, depthCm: 30, rotationDeg: 0 };
+    expect(itemCollidesColumns(itemAtEnd, [{ id: 'col-2', x: 210, z: 180, widthCm: 80, depthCm: 20, rotationDeg: 0 }])).toBe(false);
+    expect(itemCollidesColumns(itemAtEnd, [{ id: 'col-2', x: 210, z: 180, widthCm: 80, depthCm: 20, rotationDeg: 90 }])).toBe(true);
 
     const narrowRoom = buildRoomPolygon({ shape: 'rect', widthCm: 200, depthCm: 160 });
     const nearWall = { id: 'b', x: 100, z: 30, widthCm: 150, depthCm: 40, rotationDeg: 0 };

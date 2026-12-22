@@ -59,11 +59,15 @@ export function renderPlanToCanvas(room, items, { width = 2400, height = 1600, b
     const w = Math.max(1, Number(column.widthCm) || 30) * scale;
     const d = Math.max(1, Number(column.depthCm) || 30) * scale;
     const [x, z] = project([Number(column.x) || 0, Number(column.z) || 0]);
+    ctx.save();
+    ctx.translate(x, z);
+    ctx.rotate(((Number(column.rotationDeg) || 0) * Math.PI) / 180);
     ctx.fillStyle = '#94a3b8';
     ctx.strokeStyle = '#475569';
     ctx.lineWidth = 4;
-    ctx.fillRect(x - w / 2, z - d / 2, w, d);
-    ctx.strokeRect(x - w / 2, z - d / 2, w, d);
+    ctx.fillRect(-w / 2, -d / 2, w, d);
+    ctx.strokeRect(-w / 2, -d / 2, w, d);
+    ctx.restore();
   }
 
   // Items

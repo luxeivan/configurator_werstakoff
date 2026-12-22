@@ -32,6 +32,21 @@ function clamp(value, min, max) {
   return Math.min(Math.max(value, min), Math.max(min, max));
 }
 
+function columnHalfExtents(column) {
+  const angle = ((Number(column?.rotationDeg) || 0) * Math.PI) / 180;
+  const width = Math.max(1, Number(column?.widthCm) || 30);
+  const depth = Math.max(1, Number(column?.depthCm) || 30);
+  return {
+    x: Math.abs((width / 2) * Math.cos(angle)) + Math.abs((depth / 2) * Math.sin(angle)),
+    z: Math.abs((width / 2) * Math.sin(angle)) + Math.abs((depth / 2) * Math.cos(angle)),
+  };
+}
+
+function columnFitsRoom(column, polygon) {
+  if (!polygon?.length) return false;
+  return !findRoomCollision(column, polygon, GEOMETRY_EPSILON);
+}
+
 export default function Plan2D({
   room,
   items,
@@ -53,6 +68,7 @@ export default function Plan2D({
   const roomDragRef = useRef(null);
   const columnDragRef = useRef(null);
   const columnResizeRef = useRef(null);
+  const columnRotateRef = useRef(null);
   const [zoom, setZoom] = useState(1);
   const [pan, setPan] = useState({ x: 0, z: 0 });
 
@@ -160,6 +176,24 @@ export default function Plan2D({
     svgRef.current?.setPointerCapture(event.pointerId);
   }
 
+  function startColumnRotate(event, column) {
+    if (event.button !== 0 || !editing) return;
+    event.stopPropagation();
+    event.preventDefault();
+    onSelectColumn?.(column.id);
+    const [x, z] = worldPoint(event);
+    const centerX = Number(column.x) || 0;
+    const centerZ = Number(column.z) || 0;
+    columnRotateRef.current = {
+      id: column.id,
+      center: [centerX, centerZ],
+      startPointerAngle: (Math.atan2(z - centerZ, x - centerX) * 180) / Math.PI,
+      startRotation: Number(column.rotationDeg) || 0,
+      pointerId: event.pointerId,
+    };
+    svgRef.current?.setPointerCapture(event.pointerId);
+  }
+
   function startPan(event) {
     if (event.button !== 0 || dragRef.current) return;
     const svg = svgRef.current;
@@ -210,19 +244,19 @@ export default function Plan2D({
       const column = columns.find((entry) => entry.id === drag.id);
       if (!column) return;
       const [px, pz] = worldPoint(event);
-      const width = Math.max(1, Number(column.widthCm) || 30);
-      const depth = Math.max(1, Number(column.depthCm) || 30);
+      const extents = columnHalfExtents(column);
       const nextX = clamp(
         snapValue(px - drag.offsetX, gridStep),
-        bounds.minX + width / 2,
-        bounds.maxX - width / 2,
+        bounds.minX + extents.x,
+        bounds.maxX - extents.x,
       );
       const nextZ = clamp(
         snapValue(pz - drag.offsetZ, gridStep),
-        bounds.minZ + depth / 2,
-        bounds.maxZ - depth / 2,
+        bounds.minZ + extents.z,
+        bounds.maxZ - extents.z,
       );
-      if (!pointInPolygon([nextX, nextZ], polygon)) return;
+      const candidate = { ...column, x: nextX, z: nextZ };
+      if (!pointInPolygon([nextX, nextZ], polygon) || !columnFitsRoom(candidate, polygon)) return;
       onUpdateColumn?.(column.id, { x: nextX, z: nextZ });
       return;
     }
@@ -233,19 +267,49 @@ export default function Plan2D({
       const [px, pz] = worldPoint(event);
       const centerX = Number(column.x) || 0;
       const centerZ = Number(column.z) || 0;
-      const maxWidth = Math.max(10, 2 * Math.min(centerX - bounds.minX, bounds.maxX - centerX));
-      const maxDepth = Math.max(10, 2 * Math.min(centerZ - bounds.minZ, bounds.maxZ - centerZ));
-      const width = clamp(
-        Math.round(snapValue((px - centerX) * 2, gridStep)),
-        10,
-        maxWidth,
-      );
-      const depth = clamp(
-        Math.round(snapValue((pz - centerZ) * 2, gridStep)),
-        10,
-        maxDepth,
-      );
+      const angle = ((Number(column.rotationDeg) || 0) * Math.PI) / 180;
+      const dx = px - centerX;
+      const dz = pz - centerZ;
+      const localX = dx * Math.cos(angle) + dz * Math.sin(angle);
+      const localZ = -dx * Math.sin(angle) + dz * Math.cos(angle);
+      const maxWidth = Math.max(10, Math.round(roomWidth * 1.5));
+      const maxDepth = Math.max(10, Math.round(roomDepth * 1.5));
+      let width = clamp(Math.round(snapValue(localX * 2, gridStep)), 10, maxWidth);
+      let depth = clamp(Math.round(snapValue(localZ * 2, gridStep)), 10, maxDepth);
+      let candidate = { ...column, widthCm: width, depthCm: depth };
+      if (!columnFitsRoom(candidate, polygon)) {
+        let low = 0;
+        let high = 1;
+        for (let iteration = 0; iteration < 10; iteration += 1) {
+          const middle = (low + high) / 2;
+          const test = {
+            ...column,
+            widthCm: 10 + (width - 10) * middle,
+            depthCm: 10 + (depth - 10) * middle,
+          };
+          if (columnFitsRoom(test, polygon)) low = middle;
+          else high = middle;
+        }
+        width = Math.max(10, Math.round(10 + (width - 10) * low));
+        depth = Math.max(10, Math.round(10 + (depth - 10) * low));
+        candidate = { ...column, widthCm: width, depthCm: depth };
+      }
+      if (!columnFitsRoom(candidate, polygon)) return;
       onUpdateColumn?.(column.id, { widthCm: width, depthCm: depth });
+      return;
+    }
+    if (columnRotateRef.current) {
+      const rotate = columnRotateRef.current;
+      const column = columns.find((entry) => entry.id === rotate.id);
+      if (!column) return;
+      const [px, pz] = worldPoint(event);
+      const pointerAngle = (Math.atan2(pz - rotate.center[1], px - rotate.center[0]) * 180) / Math.PI;
+      const raw = rotate.startRotation + (pointerAngle - rotate.startPointerAngle);
+      const step = event.shiftKey ? 1 : 15;
+      const nextDeg = normalizeAngle(Math.round(raw / step) * step);
+      const candidate = { ...column, rotationDeg: nextDeg };
+      if (!columnFitsRoom(candidate, polygon)) return;
+      onUpdateColumn?.(column.id, { rotationDeg: nextDeg });
       return;
     }
     if (rotateRef.current) {
@@ -320,6 +384,7 @@ export default function Plan2D({
     roomDragRef.current = null;
     columnDragRef.current = null;
     columnResizeRef.current = null;
+    columnRotateRef.current = null;
     const rotate = rotateRef.current;
     if (rotate) {
       if (rotate.moved) onCommitItems(rotate.before);
@@ -549,12 +614,12 @@ export default function Plan2D({
             <g
               key={column.id || `column-${columnIndex}`}
               className={`plan-column${editing ? ' editable' : ''}${selected ? ' selected' : ''}`}
-              transform={`translate(${Number(column.x) || 0} ${Number(column.z) || 0})`}
+              transform={`translate(${Number(column.x) || 0} ${Number(column.z) || 0}) rotate(${Number(column.rotationDeg) || 0})`}
               pointerEvents={editing ? 'auto' : 'none'}
               onPointerDown={editing ? (event) => startColumnDrag(event, column) : undefined}
               style={editing ? { cursor: 'move' } : undefined}
             >
-              <title>Колонна {width} × {depth} см</title>
+              <title>Колонна {width} × {depth} см{Number(column.rotationDeg) ? ` · ${Math.round(Number(column.rotationDeg))}°` : ''}</title>
               <rect
                 x={-width / 2}
                 y={-depth / 2}
@@ -596,7 +661,7 @@ export default function Plan2D({
                     style={{ cursor: 'nwse-resize' }}
                   >
                     <title>Изменить размер колонны</title>
-                    <circle r="10" fill="transparent" />
+                    <circle r="11" fill="transparent" />
                     <rect
                       x="-4.4"
                       y="-4.4"
@@ -617,6 +682,67 @@ export default function Plan2D({
                       pointerEvents="none"
                     />
                   </g>
+                  <g
+                    className="plan-rotate-handle plan-column-rotate"
+                    transform={`translate(0 ${-depth / 2 - 16})`}
+                    onPointerDown={(event) => startColumnRotate(event, column)}
+                    style={{ cursor: 'grab' }}
+                  >
+                    <title>Повернуть колонну (шаг 15°, Shift — 1°)</title>
+                    <circle r="14" fill="transparent" />
+                    <line
+                      x1="0"
+                      y1="0"
+                      x2="0"
+                      y2="16"
+                      stroke="var(--brand)"
+                      strokeWidth="1.4"
+                      vectorEffect="non-scaling-stroke"
+                      pointerEvents="none"
+                    />
+                    <circle
+                      className="rotate-knob"
+                      r="7.2"
+                      fill="var(--plan-handle-fill)"
+                      stroke="var(--brand)"
+                      strokeWidth="1.6"
+                      vectorEffect="non-scaling-stroke"
+                      pointerEvents="none"
+                    />
+                    <g transform="scale(1.3)" pointerEvents="none">
+                      <path
+                        className="rotate-icon"
+                        d="M 2.4 -1.5 A 2.9 2.9 0 1 1 -2.2 -1.3"
+                        fill="none"
+                        stroke="var(--brand)"
+                        strokeWidth="1.2"
+                        strokeLinecap="round"
+                        vectorEffect="non-scaling-stroke"
+                      />
+                      <path
+                        className="rotate-icon"
+                        d="M -4.2 -2.6 L -2.2 -1.3 L -0.5 -2.4"
+                        fill="none"
+                        stroke="var(--brand)"
+                        strokeWidth="1.2"
+                        strokeLinecap="round"
+                        strokeLinejoin="round"
+                        vectorEffect="non-scaling-stroke"
+                      />
+                    </g>
+                  </g>
+                  {Number(column.rotationDeg) ? (
+                    <text
+                      textAnchor="middle"
+                      y={depth / 2 + 6.4}
+                      fontSize="3.6"
+                      fill="var(--brand-text)"
+                      fontWeight="700"
+                      pointerEvents="none"
+                    >
+                      {Math.round(Number(column.rotationDeg))}°
+                    </text>
+                  ) : null}
                 </>
               )}
             </g>

@@ -25,6 +25,7 @@ export const roomColumnSchema = z.object({
   z: z.coerce.number(),
   widthCm: z.coerce.number().min(1).max(2000),
   depthCm: z.coerce.number().min(1).max(2000),
+  rotationDeg: z.coerce.number().optional().default(0),
   heightCm: z.coerce.number().min(1).max(2000).optional(),
 });
 

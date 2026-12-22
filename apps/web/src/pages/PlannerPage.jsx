@@ -11,6 +11,7 @@ import {
   formatMoney,
   itemCollidesColumns,
   itemUnitPrice,
+  normalizeAngle,
   pointInPolygon,
   polygonArea,
   polygonBounds,
@@ -101,6 +102,7 @@ function normalizeRoomFromForm(form) {
     z: Number(column.z) || 0,
     widthCm: Math.max(5, Number(column.widthCm) || 30),
     depthCm: Math.max(5, Number(column.depthCm) || 30),
+    rotationDeg: normalizeAngle(Number(column.rotationDeg) || 0),
     ...(Number(column.heightCm) > 0 ? { heightCm: Number(column.heightCm) } : {}),
   }));
   const next = {
@@ -170,6 +172,7 @@ function RoomEditor({ initial, onSave, onCancel, title, withScheme = false }) {
             z: spot.z,
             widthCm: 40,
             depthCm: 40,
+            rotationDeg: 0,
           },
         ],
       };
@@ -327,6 +330,14 @@ function RoomEditor({ initial, onSave, onCancel, title, withScheme = false }) {
                 min="5"
                 value={column.depthCm}
                 onChange={(event) => updateColumn(index, { depthCm: event.target.value })}
+              />
+            </label>
+            <label>
+              Угол, °
+              <input
+                type="number"
+                value={column.rotationDeg ?? 0}
+                onChange={(event) => updateColumn(index, { rotationDeg: event.target.value })}
               />
             </label>
             <button
@@ -916,7 +927,7 @@ export default function PlannerPage() {
   function addRoomColumnDraft() {
     if (!roomDraft) return;
     const id = makeColumnId();
-    const column = { id, x: 0, z: 0, widthCm: 40, depthCm: 40 };
+    const column = { id, x: 0, z: 0, widthCm: 40, depthCm: 40, rotationDeg: 0 };
     setRoomDraft((current) => {
       if (!current) return current;
       const spot = findColumnSpot(current, current.columns || [], 40) || {
@@ -1375,6 +1386,89 @@ export default function PlannerPage() {
                   </span>
                 )}
               </div>
+              {roomEditing && (
+                <div className="room-edit-bar" role="group" aria-label="Параметры помещения">
+                  <div className="room-edit-bar-fields">
+                    <div className="segmented compact room-shape-toggle" role="group" aria-label="Форма помещения">
+                      <button
+                        type="button"
+                        className={roomDraft?.shape === 'rect' ? 'seg active' : 'seg'}
+                        onClick={() => updateRoomDraft({ shape: 'rect' })}
+                      >
+                        Прямоугольное
+                      </button>
+                      <button
+                        type="button"
+                        className={roomDraft?.shape === 'l' ? 'seg active' : 'seg'}
+                        onClick={() => updateRoomDraft({ shape: 'l' })}
+                      >
+                        Г-образное
+                      </button>
+                    </div>
+                    <label className="room-edit-field">
+                      <span>Ширина, см</span>
+                      <input
+                        type="number"
+                        min="50"
+                        value={roomDraft?.widthCm ?? ''}
+                        onChange={(event) => updateRoomDraft({ widthCm: event.target.value })}
+                      />
+                    </label>
+                    <label className="room-edit-field">
+                      <span>Глубина, см</span>
+                      <input
+                        type="number"
+                        min="50"
+                        value={roomDraft?.depthCm ?? ''}
+                        onChange={(event) => updateRoomDraft({ depthCm: event.target.value })}
+                      />
+                    </label>
+                    {roomDraft?.shape === 'l' && (
+                      <>
+                        <label className="room-edit-field">
+                          <span>Выступ Ш, см</span>
+                          <input
+                            type="number"
+                            min="40"
+                            value={roomDraft?.legWidthCm ?? ''}
+                            onChange={(event) => updateRoomDraft({ legWidthCm: event.target.value })}
+                          />
+                        </label>
+                        <label className="room-edit-field">
+                          <span>Выступ Г, см</span>
+                          <input
+                            type="number"
+                            min="40"
+                            value={roomDraft?.legDepthCm ?? ''}
+                            onChange={(event) => updateRoomDraft({ legDepthCm: event.target.value })}
+                          />
+                        </label>
+                      </>
+                    )}
+                    <label className="room-edit-field">
+                      <span>Потолок, см</span>
+                      <input
+                        type="number"
+                        min="150"
+                        max="1000"
+                        value={roomDraft?.ceilingHeightCm ?? ''}
+                        onChange={(event) => updateRoomDraft({ ceilingHeightCm: event.target.value })}
+                      />
+                    </label>
+                    <button
+                      className="button button-small room-edit-add"
+                      type="button"
+                      onClick={addRoomColumnDraft}
+                    >
+                      <Icon name="plus" size={13} /> Колонна
+                    </button>
+                  </div>
+                  {roomDraftError && <div className="room-edit-bar-error">{roomDraftError}</div>}
+                  <p className="room-edit-bar-hint">
+                    Тяните маркеры комнаты и колонн прямо на плане: колонны двигаются, вращаются и меняются в размере.
+                  </p>
+                </div>
+              )}
               <Plan2D
                 room={activeRoom || room}
                 items={items}
@@ -1393,7 +1487,7 @@ export default function PlannerPage() {
             <div className="view-pane scene-pane">
               <div className="view-label">
                 <span>3D-вид</span>
-                {roomEditing && <span className="view-hint">обновится после сохранения</span>}
+                {roomEditing && <span className="view-hint live"><span className="live-dot" /> в реальном времени</span>}
               </div>
               {rendering && (
                 <div className="render-progress" role="status" aria-live="polite">
@@ -1403,7 +1497,7 @@ export default function PlannerPage() {
               <Suspense fallback={<div className="scene-placeholder">Загрузка 3D…</div>}>
                 <Scene3D
                   ref={sceneRef}
-                  room={room}
+                  room={activeRoom || room}
                   items={items}
                   selectedIds={selectedIds}
                   onSelect={select}
@@ -1665,90 +1759,20 @@ export default function PlannerPage() {
               <div className="panel-head inspector-head">
                 <div>
                   <p className="eyebrow">Редактирование</p>
-                  <h2>Помещение</h2>
+                  <h2>Колонны</h2>
                 </div>
-                <span className="badge">2D-план</span>
+                <span className="badge">{(roomDraft?.columns || []).length}</span>
               </div>
               <div className="inspector-body room-edit-body">
                 <p className="muted small room-edit-hint">
-                  Тяните синие маркеры на плане, чтобы менять ширину и глубину. Колонны перетаскивайте мышью, а размер — за синий уголок.
+                  Колонны двигаются, вращаются и меняются в размере прямо на 2D-плане — 3D-вид обновляется сразу.
                 </p>
                 <RoomScheme room={activeRoom || room} className="room-edit-scheme" />
-                <div className="form room-edit-form">
-                  <div className="segmented compact room-shape-toggle" role="group" aria-label="Форма помещения">
-                    <button
-                      type="button"
-                      className={roomDraft?.shape === 'rect' ? 'seg active' : 'seg'}
-                      onClick={() => updateRoomDraft({ shape: 'rect' })}
-                    >
-                      Прямоугольное
-                    </button>
-                    <button
-                      type="button"
-                      className={roomDraft?.shape === 'l' ? 'seg active' : 'seg'}
-                      onClick={() => updateRoomDraft({ shape: 'l' })}
-                    >
-                      Г-образное
-                    </button>
-                  </div>
-                  <div className="grid2">
-                    <label>
-                      Ширина, см
-                      <input
-                        type="number"
-                        min="50"
-                        value={roomDraft?.widthCm ?? ''}
-                        onChange={(event) => updateRoomDraft({ widthCm: event.target.value })}
-                      />
-                    </label>
-                    <label>
-                      Глубина, см
-                      <input
-                        type="number"
-                        min="50"
-                        value={roomDraft?.depthCm ?? ''}
-                        onChange={(event) => updateRoomDraft({ depthCm: event.target.value })}
-                      />
-                    </label>
-                    {roomDraft?.shape === 'l' && (
-                      <>
-                        <label>
-                          Выступ — ширина, см
-                          <input
-                            type="number"
-                            min="40"
-                            value={roomDraft?.legWidthCm ?? ''}
-                            onChange={(event) => updateRoomDraft({ legWidthCm: event.target.value })}
-                          />
-                        </label>
-                        <label>
-                          Выступ — глубина, см
-                          <input
-                            type="number"
-                            min="40"
-                            value={roomDraft?.legDepthCm ?? ''}
-                            onChange={(event) => updateRoomDraft({ legDepthCm: event.target.value })}
-                          />
-                        </label>
-                      </>
-                    )}
-                    <label>
-                      Потолок, см
-                      <input
-                        type="number"
-                        min="150"
-                        max="1000"
-                        value={roomDraft?.ceilingHeightCm ?? ''}
-                        onChange={(event) => updateRoomDraft({ ceilingHeightCm: event.target.value })}
-                      />
-                    </label>
-                  </div>
-                </div>
                 <div className="room-columns room-edit-columns">
                   <div className="room-columns-head">
                     <div>
-                      <strong>Колонны</strong>
-                      <small className="muted">{(roomDraft?.columns || []).length} шт.</small>
+                      <strong>Колонны на плане</strong>
+                      <small className="muted">Выберите колонну, чтобы точно задать параметры</small>
                     </div>
                     <button
                       className="button button-ghost button-small"
@@ -1759,7 +1783,7 @@ export default function PlannerPage() {
                     </button>
                   </div>
                   {(roomDraft?.columns || []).length === 0 && (
-                    <p className="muted small">Колонн нет. Добавьте опору и перетащите её на плане.</p>
+                    <p className="muted small">Колонн нет. Нажмите «Добавить» и перетащите колонну на плане.</p>
                   )}
                   {(roomDraft?.columns || []).map((column, index) => {
                     const selected = selectedColumnId === column.id;
@@ -1780,6 +1804,7 @@ export default function PlannerPage() {
                               <small>
                                 X {Math.round(Number(column.x) || 0)} · Z {Math.round(Number(column.z) || 0)} ·{' '}
                                 {Math.round(Number(column.widthCm) || 0)} × {Math.round(Number(column.depthCm) || 0)} см
+                                {Number(column.rotationDeg) ? ` · ${Math.round(Number(column.rotationDeg))}°` : ''}
                               </small>
                             </span>
                           </button>
@@ -1794,7 +1819,7 @@ export default function PlannerPage() {
                           </button>
                         </div>
                         {selected && (
-                          <div className="column-row column-row-inline">
+                          <div className="column-row column-row-object">
                             <label>
                               X
                               <input
@@ -1812,7 +1837,7 @@ export default function PlannerPage() {
                               />
                             </label>
                             <label>
-                              Ш
+                              Ширина
                               <input
                                 type="number"
                                 min="5"
@@ -1821,12 +1846,32 @@ export default function PlannerPage() {
                               />
                             </label>
                             <label>
-                              Г
+                              Глубина
                               <input
                                 type="number"
                                 min="5"
                                 value={column.depthCm}
                                 onChange={(event) => updateRoomColumnDraft(column.id, { depthCm: event.target.value })}
+                              />
+                            </label>
+                            <label>
+                              Угол, °
+                              <input
+                                type="number"
+                                value={Math.round(Number(column.rotationDeg) || 0)}
+                                onChange={(event) => updateRoomColumnDraft(column.id, { rotationDeg: event.target.value })}
+                              />
+                            </label>
+                            <label>
+                              Высота
+                              <input
+                                type="number"
+                                min="1"
+                                placeholder="потолок"
+                                value={column.heightCm ?? ''}
+                                onChange={(event) => updateRoomColumnDraft(column.id, {
+                                  heightCm: event.target.value === '' ? undefined : event.target.value,
+                                })}
                               />
                             </label>
                           </div>
@@ -1835,24 +1880,6 @@ export default function PlannerPage() {
                     );
                   })}
                 </div>
-                {roomDraftError && <div className="alert alert-error">{roomDraftError}</div>}
-              </div>
-              <div className="room-edit-footer">
-                <button
-                  className="button button-ghost button-small"
-                  type="button"
-                  onClick={cancelRoomEditing}
-                >
-                  Отмена
-                </button>
-                <button
-                  className="button button-small"
-                  type="button"
-                  disabled={Boolean(roomDraftError)}
-                  onClick={commitRoomEditing}
-                >
-                  <Icon name="check" size={14} /> Сохранить
-                </button>
               </div>
             </>
           ) : (

@@ -15,6 +15,7 @@ export function normalizeRoom(room = {}) {
             z: Number(column.z) || 0,
             widthCm: Math.max(1, Number(column.widthCm) || 30),
             depthCm: Math.max(1, Number(column.depthCm) || 30),
+            rotationDeg: Number(column.rotationDeg) || 0,
             heightCm: column.heightCm ? Number(column.heightCm) : undefined,
           }))
           .slice(0, 100)

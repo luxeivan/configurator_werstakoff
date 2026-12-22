@@ -2491,3 +2491,101 @@ html[data-theme="dark"] .plan-bar .button-ghost:hover { background: var(--brand-
 .popover-close:hover,
 .theme-toggle:hover,
 .tree-toggle:hover { color: var(--brand-text); }
+
+/* Редактирование комнаты: панель прямо над 2D-планом */
+.room-edit-bar {
+  flex: none;
+  display: grid;
+  gap: 6px;
+  padding: 8px 9px;
+  border: 1px solid rgba(0, 120, 238, 0.28);
+  border-radius: 11px;
+  background: var(--panel-strong);
+}
+html[data-theme="dark"] .room-edit-bar { background: var(--panel-strong); }
+.room-edit-bar-fields {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 6px;
+}
+.room-edit-bar .room-shape-toggle {
+  width: auto;
+  flex: none;
+  padding: 2px;
+}
+.room-edit-bar .room-shape-toggle .seg {
+  flex: none;
+  padding: 5px 7px;
+  font-size: 10.5px;
+}
+.room-edit-field {
+  display: grid;
+  gap: 2px;
+  color: var(--muted);
+  font-size: 9px;
+  font-weight: 600;
+  letter-spacing: 0;
+  text-transform: none;
+}
+.room-edit-field input {
+  width: 52px;
+  height: 27px;
+  padding: 3px 4px;
+  border-radius: 7px;
+  font-size: 11px;
+  text-align: center;
+}
+.room-edit-bar .room-edit-add {
+  height: 27px;
+  padding: 0 8px;
+  border-radius: 7px;
+  font-size: 10.5px;
+  white-space: nowrap;
+}
+.room-edit-bar-hint {
+  margin: 0;
+  color: var(--muted);
+  font-size: 10px;
+  line-height: 1.35;
+}
+.room-edit-bar-error {
+  padding: 5px 8px;
+  border-radius: 7px;
+  background: rgba(220, 38, 38, 0.1);
+  color: var(--danger);
+  font-size: 10.5px;
+  line-height: 1.35;
+}
+.view-hint.live {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--muted);
+}
+.view-hint.live .live-dot { width: 5px; height: 5px; box-shadow: none; }
+.column-row { grid-template-columns: repeat(5, minmax(0, 1fr)) auto; }
+.column-row-object {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 6px;
+  padding: 7px 6px 8px;
+  border: 0;
+  border-top: 1px solid var(--line);
+  border-radius: 0;
+  background: transparent;
+  align-items: end;
+}
+.column-row-object label { gap: 3px; font-size: 9.5px; }
+.column-row-object input {
+  padding: 5px 5px;
+  border-radius: 6px;
+  font-size: 10.5px;
+  text-align: center;
+}
+.plan-column-rotate { filter: drop-shadow(0 1px 2px rgba(10, 30, 60, 0.18)); }
+@media (max-width: 640px) {
+  .column-row { grid-template-columns: 1fr 1fr; }
+}
+.plan-column.editable { pointer-events: auto; }
+.plan-column.editable text { pointer-events: none; }
+.plan-column.editable > rect { cursor: move; }

@@ -249,6 +249,7 @@ const Scene3D = forwardRef(function Scene3D({ room, items = [], selectedIds = []
   const hemiRef = useRef(null);
   const renderLightsRef = useRef(null);
   const showWallsRef = useRef(showWalls);
+  const roomInitializedRef = useRef(false);
   const [gizmoMode, setGizmoMode] = useState('translate');
   const [gizmoActive, setGizmoActive] = useState(false);
 
@@ -818,6 +819,7 @@ const Scene3D = forwardRef(function Scene3D({ room, items = [], selectedIds = []
       pmrem.dispose();
       renderer.dispose();
       mount.removeChild(renderer.domElement);
+      roomInitializedRef.current = false;
       stateRef.current = null;
       setReady(false);
     };
@@ -896,6 +898,7 @@ const Scene3D = forwardRef(function Scene3D({ room, items = [], selectedIds = []
         columnHeight / 2,
         Number(column.z) || 0,
       );
+      pillar.rotation.y = -((Number(column.rotationDeg) || 0) * Math.PI) / 180;
       pillar.castShadow = true;
       pillar.receiveShadow = true;
       pillar.name = `room-column-${column.id || index}`;
@@ -927,7 +930,10 @@ const Scene3D = forwardRef(function Scene3D({ room, items = [], selectedIds = []
     ground.userData.themeRole = 'ground';
     ground.receiveShadow = true;
     group.add(ground);
-    fitCamera('fit');
+    if (!roomInitializedRef.current) {
+      roomInitializedRef.current = true;
+      fitCamera('fit');
+    }
   }, [room]);
 
   useEffect(() => {

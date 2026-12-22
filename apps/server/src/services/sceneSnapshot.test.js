@@ -10,10 +10,10 @@ describe('scene snapshot', () => {
     const room = normalizeRoom({
       widthCm: 420,
       depthCm: 360,
-      columns: [{ id: 'c1', x: '120', z: 80, widthCm: '40', depthCm: 40 }],
+      columns: [{ id: 'c1', x: '120', z: 80, widthCm: '40', depthCm: 40, rotationDeg: '45' }],
     });
     expect(room.columns).toEqual([
-      { id: 'c1', x: 120, z: 80, widthCm: 40, depthCm: 40, heightCm: undefined },
+      { id: 'c1', x: 120, z: 80, widthCm: 40, depthCm: 40, rotationDeg: 45, heightCm: undefined },
     ]);
     const payload = buildScenePayload({ title: 'Тест', room, items: [] });
     expect(payload.room.columns).toHaveLength(1);
