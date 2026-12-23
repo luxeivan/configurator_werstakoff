@@ -426,6 +426,7 @@ export default function PlannerPage() {
   const remoteSceneTitle = usePlannerStore((state) => state.remoteSceneTitle);
   const setRemoteScene = usePlannerStore((state) => state.setRemoteScene);
   const loadProject = usePlannerStore((state) => state.loadProject);
+  const clearProject = usePlannerStore((state) => state.clearProject);
 
   const [tree, setTree] = useState([]);
   const [products, setProducts] = useState([]);
@@ -992,10 +993,6 @@ export default function PlannerPage() {
       setError('Сначала задайте помещение');
       return null;
     }
-    if (!items.length) {
-      setError('Добавьте хотя бы один предмет перед сохранением сцены');
-      return null;
-    }
     setSceneSaving(true);
     setError('');
     try {
@@ -1010,7 +1007,7 @@ export default function PlannerPage() {
         scene = await apiFetch('/api/scenes', { method: 'POST', body });
       }
       setRemoteScene(scene.publicId, scene.title);
-      if (!silent) setNotice('Черновик 3D-проекта сохранён');
+      if (!silent) setNotice('Проект сохранён — он доступен в разделе «Проекты»');
       return scene;
     } catch (err) {
       setError(err.message);
@@ -1073,7 +1070,7 @@ export default function PlannerPage() {
         }
         window.setTimeout(() => sceneRef.current?.setCamera?.(scene.camera), 280);
       }
-      setNotice(`Черновик «${scene.title}» загружен`);
+      setNotice(`Проект «${scene.title}» загружен`);
     } catch (err) {
       setError(err.message);
     } finally {
@@ -1082,13 +1079,13 @@ export default function PlannerPage() {
   }
 
   async function removeDraft(sceneSummary) {
-    if (!window.confirm(`Удалить черновик «${sceneSummary.title}»?`)) return;
+    if (!window.confirm(`Удалить проект «${sceneSummary.title}»?`)) return;
     setDraftBusy(true);
     try {
       await apiFetch(`/api/scenes/${sceneSummary.publicId}`, { method: 'DELETE' });
       if (remoteSceneId === sceneSummary.publicId) setRemoteScene(null, '');
       await loadDrafts();
-      setNotice('Черновик удалён');
+      setNotice('Проект удалён');
     } catch (err) {
       setError(err.message);
     } finally {
@@ -1099,6 +1096,36 @@ export default function PlannerPage() {
   function shareDraft(sceneSummary) {
     setShareUrl(`${window.location.origin}${sceneSummary.shareUrl}`);
     setShareOpen(true);
+  }
+
+  function startNewProject() {
+    if (room || items.length) {
+      const confirmed = window.confirm(
+        'Начать новый проект? Текущая расстановка будет очищена. Сохранённые проекты останутся в разделе «Проекты».',
+      );
+      if (!confirmed) return;
+    }
+    clearProject();
+    setRoomDraft(null);
+    setSelectedColumnId(null);
+    setRoomEditorOpen(true);
+    setSectionId(null);
+    setSearch('');
+    setError('');
+    setNotice('');
+    setRenderPreview(null);
+    setRendering(false);
+    setRenderPct(0);
+    setShareOpen(false);
+    setDraftsOpen(false);
+    setViewMode('split');
+    setShowWalls(true);
+    try {
+      sessionStorage.removeItem('planner-camera');
+      sessionStorage.removeItem('planner-render');
+    } catch {
+      // sessionStorage может быть недоступен
+    }
   }
 
   function goCheckout() {
@@ -1199,30 +1226,38 @@ export default function PlannerPage() {
               >
                 <Icon name="edit" size={14} /> Комната
               </button>
+              <button
+                className="button button-subtle button-small"
+                type="button"
+                onClick={startNewProject}
+                title="Начать новый проект с пустого помещения"
+              >
+                <Icon name="plus" size={13} /> Новый проект
+              </button>
               <span className="hero-actions-divider" aria-hidden="true" />
               <button
                 className="button button-subtle button-small"
                 type="button"
-                disabled={sceneSaving || !room || !items.length}
+                disabled={sceneSaving || !room}
                 onClick={() => saveSceneDraft()}
-                title="Сохранить черновик 3D-проекта на сервере"
+                title="Сохранить проект на сервере — заказ при этом не создаётся"
               >
-                <Icon name="download" size={13} /> Сохранить
+                <Icon name="download" size={13} /> {sceneSaving ? 'Сохранение…' : 'Сохранить проект'}
               </button>
               <button
                 className="button button-subtle button-small"
                 type="button"
                 onClick={openDraftsModal}
-                title="Сохранённые черновики"
+                title="Сохранённые проекты"
               >
-                <Icon name="file" size={13} /> Черновики
+                <Icon name="file" size={13} /> Проекты
               </button>
               <button
                 className="button button-subtle button-small"
                 type="button"
-                disabled={shareBusy || sceneSaving || !room || !items.length}
+                disabled={shareBusy || sceneSaving || !room}
                 onClick={handleShareScene}
-                title="Сохранить сцену и получить ссылку на 3D-просмотр"
+                title="Сохранить проект и получить ссылку на 3D-просмотр"
               >
                 <Icon name="share" size={13} /> Ссылка 3D
               </button>
@@ -2180,8 +2215,8 @@ export default function PlannerPage() {
           <div className="modal-card narrow-card drafts-modal" onClick={(event) => event.stopPropagation()}>
             <div className="panel-head">
               <div>
-                <p className="eyebrow">Черновики</p>
-                <h2>Сохранённые 3D-проекты</h2>
+                <p className="eyebrow">Проекты</p>
+                <h2>Сохранённые проекты</h2>
               </div>
               <button
                 className="button button-ghost button-small"
@@ -2191,9 +2226,12 @@ export default function PlannerPage() {
                 Закрыть
               </button>
             </div>
-            {draftsLoading && <p className="muted small">Загружаем черновики…</p>}
+            <p className="muted small">
+              Проекты сохраняются отдельно от заказов: их можно открыть, передать по ссылке или удалить.
+            </p>
+            {draftsLoading && <p className="muted small">Загружаем проекты…</p>}
             {!draftsLoading && drafts.length === 0 && (
-              <p className="muted small">Черновиков пока нет. Нажмите «Сохранить черновик» в планировщике.</p>
+              <p className="muted small">Сохранённых проектов пока нет. Нажмите «Сохранить проект» в планировщике.</p>
             )}
             <div className="draft-list">
               {drafts.map((draft) => (

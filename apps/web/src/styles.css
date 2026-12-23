@@ -2589,3 +2589,8 @@ html[data-theme="dark"] .room-edit-bar { background: var(--panel-strong); }
 .plan-column.editable { pointer-events: auto; }
 .plan-column.editable text { pointer-events: none; }
 .plan-column.editable > rect { cursor: move; }
+
+/* Компактные действия в шапке проекта, чтобы «Новый проект» и «Сохранить проект» помещались в одну строку */
+.actions.hero-actions { gap: 3px; }
+.hero-actions > .button-small { padding-left: 8px; padding-right: 8px; }
+.actions.hero-actions > .hero-actions-divider { margin: 0 1px; }

@@ -43,7 +43,7 @@ export const roomSchema = z.object({
 export const scenePayloadSchema = z.object({
   title: z.string().trim().max(255).optional().default(''),
   room: roomSchema,
-  items: z.array(orderItemSchema).min(1).max(100),
+  items: z.array(orderItemSchema).max(100).optional().default([]),
   camera: z.any().optional().nullable(),
   renderSettings: z.any().optional().nullable(),
 });
