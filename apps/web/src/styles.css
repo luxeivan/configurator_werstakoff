@@ -2042,13 +2042,16 @@ html[data-theme="dark"] .main {
 
 /* Заголовок рабочей области */
 .planner-hero {
-  align-items: center;
+  align-items: flex-end;
   gap: 16px;
   padding-bottom: 12px;
   margin-bottom: 2px;
 }
-.hero-copy { min-width: 0; }
-.planner-hero .eyebrow { margin-bottom: 3px; }
+.hero-copy { min-width: 0; flex: 1 1 auto; }
+.hero-meta-line { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; }
+.hero-project-actions { gap: 6px; }
+.hero-view-actions { flex: none; justify-content: flex-end; gap: 8px; }
+.planner-hero .eyebrow { margin-bottom: 8px; }
 .planner-hero h1 {
   margin: 0 0 8px;
   font-size: clamp(23px, 2vw, 29px);
@@ -2114,9 +2117,9 @@ html[data-theme="dark"] .button-subtle:hover { background: var(--panel-strong); 
 }
 .room-setup-grid {
   display: grid;
-  grid-template-columns: minmax(0, 640px) minmax(0, 1fr);
+  grid-template-columns: minmax(0, 1fr) minmax(0, 640px);
   gap: 18px;
-  align-items: start;
+  align-items: stretch;
   width: 100%;
   max-width: 1280px;
 }
@@ -2130,9 +2133,12 @@ html[data-theme="dark"] .button-subtle:hover { background: var(--panel-strong); 
 }
 .room-editor-head h2 { margin: 0; font-size: 20px; letter-spacing: -0.02em; }
 .room-editor .segmented { margin-bottom: 2px; }
+.room-setup-grid .room-editor { display: flex; flex-direction: column; }
+.room-setup-grid .room-editor-actions { margin-top: auto; }
 .room-editor-actions { padding-top: 2px; }
 .room-editor-actions .button[type="submit"] { min-width: 130px; }
-.room-preview-card { padding: 18px; position: sticky; top: 0; }
+.room-preview-card { padding: 18px; display: flex; flex-direction: column; }
+.room-preview-card .room-scheme { flex: 1; display: flex; flex-direction: column; justify-content: center; }
 .room-preview-notes { display: grid; gap: 10px; margin-top: 16px; }
 .room-preview-notes > div { display: flex; align-items: flex-start; gap: 10px; }
 .room-preview-notes span {
@@ -2438,25 +2444,25 @@ html[data-theme="dark"] .plan-bar .button-ghost:hover { background: var(--brand-
 
 @media (max-width: 1200px) {
   .room-setup-grid { grid-template-columns: 1fr; max-width: 760px; }
-  .room-preview-card { position: static; }
+  .room-preview-card .room-scheme { flex: none; }
   .room-scheme-svg { max-height: 280px; }
 }
 @media (max-width: 900px) {
   .planner-hero { align-items: flex-start; flex-wrap: wrap; }
-  .hero-actions { width: 100%; justify-content: flex-start; }
-  .hero-actions-divider { display: none; }
+  .hero-view-actions { width: 100%; justify-content: flex-end; }
 }
 @media (max-width: 640px) {
   .planner-hero h1 { font-size: 22px; }
   .project-meta-row { gap: 4px; }
   .meta-chip { padding: 4px 8px; font-size: 10px; }
-  .hero-actions { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; width: 100%; }
-  .hero-actions > .segmented { grid-column: 1 / -1; width: 100%; flex: none; }
-  .hero-actions .seg { flex: 1; }
-  .hero-actions > .button { width: 100%; min-width: 0; padding-left: 8px; padding-right: 8px; }
-  .hero-actions > .button-subtle { background: var(--panel); border-color: var(--line); }
-  .hero-actions > .hero-checkout { grid-column: 1 / -1; }
-  .hero-actions-divider { display: none; }
+  .hero-meta-line { gap: 8px; }
+  .hero-project-actions { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; width: 100%; }
+  .hero-project-actions > .button { width: 100%; min-width: 0; padding-left: 8px; padding-right: 8px; }
+  .hero-view-actions { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; width: 100%; }
+  .hero-view-actions > .segmented { grid-column: 1 / -1; width: 100%; flex: none; }
+  .hero-view-actions .seg { flex: 1; }
+  .hero-view-actions > .button { width: 100%; min-width: 0; padding-left: 8px; padding-right: 8px; }
+  .hero-view-actions > .hero-checkout { grid-column: 1 / -1; }
   .room-setup-grid { gap: 12px; }
   .room-editor { padding: 14px; }
   .room-preview-card { padding: 14px; }
@@ -2590,7 +2596,56 @@ html[data-theme="dark"] .room-edit-bar { background: var(--panel-strong); }
 .plan-column.editable text { pointer-events: none; }
 .plan-column.editable > rect { cursor: move; }
 
-/* Компактные действия в шапке проекта, чтобы «Новый проект» и «Сохранить проект» помещались в одну строку */
-.actions.hero-actions { gap: 3px; }
-.hero-actions > .button-small { padding-left: 8px; padding-right: 8px; }
-.actions.hero-actions > .hero-actions-divider { margin: 0 1px; }
+/* Меню «Проект» в шапке планировщика */
+.project-menu { position: relative; flex: none; }
+.project-menu-toggle[aria-expanded="true"] {
+  background: var(--brand-soft);
+  border-color: var(--brand);
+  color: var(--brand-text);
+}
+.project-menu-caret { transition: transform 0.15s ease; }
+.project-menu-toggle[aria-expanded="true"] .project-menu-caret { transform: rotate(180deg); }
+.project-menu-list {
+  position: absolute;
+  top: calc(100% + 6px);
+  left: 0;
+  right: auto;
+  z-index: 90;
+  width: 264px;
+  max-width: calc(100vw - 24px);
+  padding: 6px;
+  display: grid;
+  gap: 2px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--panel);
+  box-shadow: 0 16px 40px rgba(18, 18, 18, 0.16);
+}
+html[data-theme="dark"] .project-menu-list { box-shadow: 0 16px 40px rgba(0, 0, 0, 0.5); }
+.project-menu-item {
+  width: 100%;
+  display: flex;
+  align-items: flex-start;
+  gap: 9px;
+  padding: 9px 10px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--ink);
+  text-align: left;
+  font: inherit;
+  cursor: pointer;
+}
+.project-menu-item:hover:not(:disabled) { background: var(--bg); }
+.project-menu-item:focus-visible { outline: 2px solid var(--brand); outline-offset: -2px; }
+.project-menu-item:disabled { opacity: 0.45; cursor: not-allowed; }
+.project-menu-item > .icon { flex: none; margin-top: 1px; color: var(--brand-text); }
+.project-menu-item > span { display: grid; gap: 2px; min-width: 0; }
+.project-menu-item strong { font-size: 12.5px; font-weight: 700; line-height: 1.25; }
+.project-menu-item small { font-size: 10.5px; line-height: 1.3; color: var(--muted); }
+.project-menu-sep { height: 1px; margin: 4px 6px; background: var(--line); }
+@media (max-width: 640px) {
+  .project-menu { width: 100%; }
+  .project-menu-toggle { width: 100%; }
+  .project-menu-list { left: 0; right: auto; }
+}

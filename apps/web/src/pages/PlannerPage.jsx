@@ -372,7 +372,6 @@ function RoomEditor({ initial, onSave, onCancel, title, withScheme = false }) {
 
   return (
     <div className="room-setup-grid">
-      {formCard}
       <aside className="card room-preview-card">
         <div className="panel-head">
           <div>
@@ -397,6 +396,7 @@ function RoomEditor({ initial, onSave, onCancel, title, withScheme = false }) {
           </div>
         </div>
       </aside>
+      {formCard}
     </div>
   );
 }
@@ -460,6 +460,7 @@ export default function PlannerPage() {
   const [shareOpen, setShareOpen] = useState(false);
   const [shareUrl, setShareUrl] = useState('');
   const [shareBusy, setShareBusy] = useState(false);
+  const [projectMenuOpen, setProjectMenuOpen] = useState(false);
   const [draftsOpen, setDraftsOpen] = useState(false);
   const [drafts, setDrafts] = useState([]);
   const [draftsLoading, setDraftsLoading] = useState(false);
@@ -467,6 +468,7 @@ export default function PlannerPage() {
   const [collapsedSections, setCollapsedSections] = useState(() => new Set());
   const sceneRef = useRef(null);
   const popoverRef = useRef(null);
+  const projectMenuRef = useRef(null);
   const activeInspectorRef = useRef(null);
   const clipboardRef = useRef(null);
   const catalogCollapsedInitRef = useRef(false);
@@ -578,6 +580,28 @@ export default function PlannerPage() {
       document.removeEventListener('keydown', onKeyDown);
     };
   }, [renderSettingsOpen]);
+
+  // Закрытие меню «Проект» кликом снаружи и по Escape.
+  useEffect(() => {
+    if (!projectMenuOpen) return undefined;
+    const onPointerDown = (event) => {
+      if (projectMenuRef.current && !projectMenuRef.current.contains(event.target)) {
+        setProjectMenuOpen(false);
+      }
+    };
+    const onKeyDown = (event) => {
+      if (event.key !== 'Escape') return;
+      event.preventDefault();
+      event.stopPropagation();
+      setProjectMenuOpen(false);
+    };
+    document.addEventListener('pointerdown', onPointerDown);
+    document.addEventListener('keydown', onKeyDown, true);
+    return () => {
+      document.removeEventListener('pointerdown', onPointerDown);
+      document.removeEventListener('keydown', onKeyDown, true);
+    };
+  }, [projectMenuOpen]);
 
   const effectiveRender = localRender || adminRender || {};
   const effPasses = clampPasses(effectiveRender.passes);
@@ -1117,6 +1141,7 @@ export default function PlannerPage() {
     setRendering(false);
     setRenderPct(0);
     setShareOpen(false);
+    setProjectMenuOpen(false);
     setDraftsOpen(false);
     setViewMode('split');
     setShowWalls(true);
@@ -1172,20 +1197,114 @@ export default function PlannerPage() {
       <div className="hero compact planner-hero">
         <div className="hero-copy">
           <p className="eyebrow">{roomEditing ? 'Редактирование · помещение' : '3D-планировщик'}</p>
-          <h1>Расстановка мебели</h1>
-          {room && (
-            <div className="project-meta-row">
-              <span className="meta-chip"><b>{room.widthCm} × {room.depthCm}</b> см</span>
-              <span className="meta-chip"><b>{roomArea.toFixed(2)}</b> м²</span>
-              <span className="meta-chip"><b>{items.length}</b> предм.</span>
-              <span className={`meta-chip ${warningList.length ? 'warn' : 'ok'}`}>
-                <Icon name={warningList.length ? 'alert' : 'check'} size={12} />
-                {warningList.length ? `${warningList.length} конфликт(ов)` : 'Без конфликтов'}
-              </span>
-            </div>
-          )}
+          <div className="hero-meta-line">
+            {!roomEditing && (
+              <div className="actions hero-project-actions">
+                <div className="project-menu" ref={projectMenuRef}>
+                  <button
+                    className="button button-ghost button-small project-menu-toggle"
+                    type="button"
+                    aria-haspopup="menu"
+                    aria-expanded={projectMenuOpen}
+                    aria-controls="project-menu-list"
+                    onClick={() => setProjectMenuOpen((open) => !open)}
+                    title="Действия с проектом"
+                  >
+                    <Icon name="file" size={13} /> Проект
+                    <Icon name="chevron-down" size={12} className="project-menu-caret" />
+                  </button>
+                  {projectMenuOpen && (
+                    <div className="project-menu-list" id="project-menu-list" role="menu" aria-label="Действия с проектом">
+                      <button
+                        className="project-menu-item"
+                        type="button"
+                        role="menuitem"
+                        disabled={sceneSaving || !room}
+                        onClick={() => {
+                          setProjectMenuOpen(false);
+                          saveSceneDraft();
+                        }}
+                      >
+                        <Icon name="download" size={14} />
+                        <span>
+                          <strong>{sceneSaving ? 'Сохранение…' : 'Сохранить проект'}</strong>
+                          <small>На сервере, без оформления заказа</small>
+                        </span>
+                      </button>
+                      <button
+                        className="project-menu-item"
+                        type="button"
+                        role="menuitem"
+                        onClick={() => {
+                          setProjectMenuOpen(false);
+                          openDraftsModal();
+                        }}
+                      >
+                        <Icon name="file" size={14} />
+                        <span>
+                          <strong>Загрузить проект</strong>
+                          <small>Открыть один из сохранённых проектов</small>
+                        </span>
+                      </button>
+                      <div className="project-menu-sep" role="separator" />
+                      <button
+                        className="project-menu-item"
+                        type="button"
+                        role="menuitem"
+                        onClick={() => {
+                          setProjectMenuOpen(false);
+                          startNewProject();
+                        }}
+                      >
+                        <Icon name="plus" size={14} />
+                        <span>
+                          <strong>Новый проект</strong>
+                          <small>Начать с пустого помещения</small>
+                        </span>
+                      </button>
+                      <button
+                        className="project-menu-item"
+                        type="button"
+                        role="menuitem"
+                        disabled={shareBusy || sceneSaving || !room}
+                        onClick={() => {
+                          setProjectMenuOpen(false);
+                          handleShareScene();
+                        }}
+                      >
+                        <Icon name="share" size={14} />
+                        <span>
+                          <strong>Ссылка на проект</strong>
+                          <small>Получить ссылку на 3D-просмотр</small>
+                        </span>
+                      </button>
+                    </div>
+                  )}
+                </div>
+                <button
+                  className="button button-ghost button-small"
+                  type="button"
+                  onClick={startRoomEditing}
+                  title="Редактировать план помещения на 2D-плане"
+                >
+                  <Icon name="edit" size={14} /> План помещения
+                </button>
+              </div>
+            )}
+            {room && (
+              <div className="project-meta-row">
+                <span className="meta-chip"><b>{room.widthCm} × {room.depthCm}</b> см</span>
+                <span className="meta-chip"><b>{roomArea.toFixed(2)}</b> м²</span>
+                <span className="meta-chip"><b>{items.length}</b> предм.</span>
+                <span className={`meta-chip ${warningList.length ? 'warn' : 'ok'}`}>
+                  <Icon name={warningList.length ? 'alert' : 'check'} size={12} />
+                  {warningList.length ? `${warningList.length} конфликт(ов)` : 'Без конфликтов'}
+                </span>
+              </div>
+            )}
+          </div>
         </div>
-        <div className="actions hero-actions">
+        <div className="actions hero-view-actions">
           <div className="segmented compact">
             {[
               ['split', '2D + 3D'],
@@ -1217,54 +1336,9 @@ export default function PlannerPage() {
               </button>
             </>
           ) : (
-            <>
-              <button
-                className="button button-ghost button-small"
-                type="button"
-                onClick={startRoomEditing}
-                title="Редактировать помещение на 2D-плане"
-              >
-                <Icon name="edit" size={14} /> Комната
-              </button>
-              <button
-                className="button button-subtle button-small"
-                type="button"
-                onClick={startNewProject}
-                title="Начать новый проект с пустого помещения"
-              >
-                <Icon name="plus" size={13} /> Новый проект
-              </button>
-              <span className="hero-actions-divider" aria-hidden="true" />
-              <button
-                className="button button-subtle button-small"
-                type="button"
-                disabled={sceneSaving || !room}
-                onClick={() => saveSceneDraft()}
-                title="Сохранить проект на сервере — заказ при этом не создаётся"
-              >
-                <Icon name="download" size={13} /> {sceneSaving ? 'Сохранение…' : 'Сохранить проект'}
-              </button>
-              <button
-                className="button button-subtle button-small"
-                type="button"
-                onClick={openDraftsModal}
-                title="Сохранённые проекты"
-              >
-                <Icon name="file" size={13} /> Проекты
-              </button>
-              <button
-                className="button button-subtle button-small"
-                type="button"
-                disabled={shareBusy || sceneSaving || !room}
-                onClick={handleShareScene}
-                title="Сохранить проект и получить ссылку на 3D-просмотр"
-              >
-                <Icon name="share" size={13} /> Ссылка 3D
-              </button>
-              <button className="button hero-checkout" type="button" onClick={goCheckout}>
-                Оформить · {formatMoney(totalKopecks)}
-              </button>
-            </>
+            <button className="button hero-checkout" type="button" onClick={goCheckout}>
+              Оформить · {formatMoney(totalKopecks)}
+            </button>
           )}
         </div>
       </div>
