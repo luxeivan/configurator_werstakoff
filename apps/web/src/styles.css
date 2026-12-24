@@ -1176,7 +1176,7 @@ h2 { letter-spacing: -0.015em; }
   padding: 11px 16px;
   background: var(--grad);
   color: var(--action-ink);
-  border: 1px solid transparent;
+  border: 0;
   font-size: 13px;
   font-weight: 700;
   letter-spacing: 0;
@@ -1188,7 +1188,7 @@ h2 { letter-spacing: -0.015em; }
 .button-ghost {
   background: var(--panel-strong);
   color: var(--ink);
-  border-color: var(--line-strong);
+  border: 1px solid var(--line-strong);
   box-shadow: none;
 }
 .button-ghost:hover { background: var(--brand-soft); border-color: var(--brand); color: var(--brand); filter: none; transform: translateY(-1px); }
@@ -2081,7 +2081,7 @@ html[data-theme="dark"] .meta-chip.warn { background: rgba(255, 116, 143, 0.12);
 .hero-actions-divider { width: 1px; height: 22px; background: var(--line); margin: 0 3px; }
 .button-subtle {
   background: transparent;
-  border-color: transparent;
+  border: 1px solid transparent;
   box-shadow: none;
   color: var(--muted);
   font-weight: 600;
